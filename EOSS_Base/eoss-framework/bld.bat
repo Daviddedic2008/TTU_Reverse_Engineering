@@ -1,0 +1,1 @@
+nvcc -cubin -arch=sm_89 testKernel.cu -o testKernel.cubin
