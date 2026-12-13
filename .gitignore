@@ -1,10 +1,11 @@
-﻿.venv/
+.venv/
 __pycache__/
 *.pyc
 *.egg-info/
 
 # documents: kept on disk, not in git
 *.pdf
+!reports/*.pdf
 *.html
 Papers/
 .eoss-framework-git-backup/
