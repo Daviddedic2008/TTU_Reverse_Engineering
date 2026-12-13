@@ -6,6 +6,7 @@ __pycache__/
 # documents: kept on disk, not in git
 *.pdf
 !reports/*.pdf
+!TTU_Undecoded_Writeup.pdf
 *.html
 Papers/
 .eoss-framework-git-backup/
