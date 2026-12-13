@@ -2,3 +2,20 @@
 __pycache__/
 *.pyc
 *.egg-info/
+
+# documents: kept on disk, not in git
+*.pdf
+*.html
+Papers/
+.eoss-framework-git-backup/
+
+# large scenes (over GitHub's 100 MB limit; regenerate from the OBJ downloads)
+hploc/scenes/powerplant.bin
+hploc/scenes/bistro.bin
+
+# build leftovers
+*.exe
+*.exp
+*.lib
+*.obj
+*.npy

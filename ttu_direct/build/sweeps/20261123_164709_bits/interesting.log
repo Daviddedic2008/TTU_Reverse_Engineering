@@ -1,0 +1,9 @@
+# bits sweep, scene random1000, 2048 rays, root enc7, 384 candidates
+BASELINE {"id": "base", "status": "ok", "ms": 0.00512, "rays": 2048, "expected_hits": 204, "ttu_hits_guess": 101, "tp": 6, "fp": 95, "fn": 198, "t_match": 0, "prim_match": 0, "changed_vs_base": 0, "changed_on_hit_rays": 0, "cyc_mean": 936, "cyc_min": 554, "cyc_max": 1264, "cyc_mean_hit": 935, "cyc_mean_miss": 936, "patterns_0x300": 3, "top": [["00000000 00000000 00000000 e0000019", 1947], ["04400000 0000000b 00000000 e0000038", 51], ["00000000 00000000 00000000 e000001a", 50]], "patterns_0x310": 1, "patterns_0x380": 1, "first_0x380": "16088000 03000000 00000000 00000000", "mask": ""}
+s0_w2_b00        0x0=0x0,0x0,0x1,0x0                        2048 rays changed (204 on CPU-hit rays); hit guess tp/fp/fn 0/0/204 (base 6/95/198); patterns_0x300 1 vs 3
+s0_w2_b01        0x0=0x0,0x0,0x2,0x0                        2048 rays changed (204 on CPU-hit rays); hit guess tp/fp/fn 0/0/204 (base 6/95/198); patterns_0x300 1 vs 3
+s0_w2_b02        0x0=0x0,0x0,0x4,0x0                        2048 rays changed (204 on CPU-hit rays); prim_match 1; hit guess tp/fp/fn 0/0/204 (base 6/95/198); patterns_0x300 1 vs 3
+s0_w2_b19        0x0=0x0,0x0,0x80000,0x0                    2048 rays changed (204 on CPU-hit rays); prim_match 1; hit guess tp/fp/fn 0/0/204 (base 6/95/198); patterns_0x300 1 vs 3
+# done: 384/384 runs in 0 s, 4 interesting, 0 faults/crashes
+# logs: C:\TTUPROFILER\ttu_direct\build\sweeps\20261123_164709_bits\interesting.log
+#       C:\TTUPROFILER\ttu_direct\build\sweeps\20261123_164709_bits\runs.jsonl

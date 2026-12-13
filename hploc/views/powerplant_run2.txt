@@ -1,0 +1,249 @@
+scene C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin: 12759246 triangles, 1048576 rays per set
+
+BUILD
+  optix_fast_build       81.786 ms   660.4 MB
+  ploc_greedy            51.410 ms   957975 complets, 1644849 blocks, 317.7 MB
+
+TRACE (ms, median of 20; differ = rays whose hit or t differs from optix_fast_build)
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@30 rays 1048576 hits 320285 hitrate 30.5% uniquetris 23485 p10t 413621 p50t 498663 p90t 571869
+  [far_34_fov45@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@30 optix_fast_build 0.4413 +-0.0042 hits 320285 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@30 ploc_greedy 0.3994 +-0.0031 hits 320285 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@45 rays 1048576 hits 148188 hitrate 14.1% uniquetris 16909 p10t 416426 p50t 493045 p90t 570081
+  [far_34_fov45@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@45 optix_fast_build 0.3942 +-0.0031 hits 148188 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@45 ploc_greedy 0.3705 +-0.0043 hits 148188 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@60 rays 1048576 hits 79264 hitrate 7.6% uniquetris 12344 p10t 417637 p50t 495387 p90t 569076
+  [far_34_fov45@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@60 optix_fast_build 0.3789 +-0.0082 hits 79264 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@60 ploc_greedy 0.3584 +-0.0031 hits 79264 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@75 rays 1048576 hits 44932 hitrate 4.3% uniquetris 8927 p10t 417653 p50t 495488 p90t 568707
+  [far_34_fov45@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@75 optix_fast_build 0.3727 +-0.0103 hits 44932 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@75 ploc_greedy 0.3502 +-0.0082 hits 44932 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@90 rays 1048576 hits 26435 hitrate 2.5% uniquetris 6376 p10t 417683 p50t 495359 p90t 568864
+  [far_34_fov45@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@90 optix_fast_build 0.3480 +-0.0029 hits 26435 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_34_fov45@90 ploc_greedy 0.3387 +-0.0048 hits 26435 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@30 rays 1048576 hits 300076 hitrate 28.6% uniquetris 8077 p10t 236213 p50t 255965 p90t 387398
+  [far_front_fov60@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@30 optix_fast_build 0.3828 +-0.0059 hits 300076 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@30 ploc_greedy 0.3625 +-0.0051 hits 300076 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@45 rays 1048576 hits 258331 hitrate 24.6% uniquetris 12036 p10t 237700 p50t 315716 p90t 380511
+  [far_front_fov60@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@45 optix_fast_build 0.3908 +-0.0021 hits 258331 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@45 ploc_greedy 0.3656 +-0.0010 hits 258331 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@60 rays 1048576 hits 174251 hitrate 16.6% uniquetris 10811 p10t 238732 p50t 305593 p90t 377566
+  [far_front_fov60@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@60 optix_fast_build 0.3708 +-0.0021 hits 174251 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@60 ploc_greedy 0.3553 +-0.0022 hits 174251 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@75 rays 1048576 hits 99028 hitrate 9.4% uniquetris 8061 p10t 238754 p50t 305981 p90t 379058
+  [far_front_fov60@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@75 optix_fast_build 0.3553 +-0.0031 hits 99028 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@75 ploc_greedy 0.3409 +-0.0023 hits 99028 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@90 rays 1048576 hits 58380 hitrate 5.6% uniquetris 6066 p10t 238748 p50t 305998 p90t 378655
+  [far_front_fov60@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@90 optix_fast_build 0.3532 +-0.0052 hits 58380 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_front_fov60@90 ploc_greedy 0.3409 +-0.0091 hits 58380 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@30 rays 1048576 hits 207973 hitrate 19.8% uniquetris 13740 p10t 534830 p50t 559169 p90t 634413
+  [far_side_fov30@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@30 optix_fast_build 0.4291 +-0.0023 hits 207973 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@30 ploc_greedy 0.4669 +-0.0031 hits 207973 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@45 rays 1048576 hits 88691 hitrate 8.5% uniquetris 8692 p10t 533771 p50t 558058 p90t 633956
+  [far_side_fov30@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@45 optix_fast_build 0.4157 +-0.0072 hits 88691 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@45 ploc_greedy 0.4936 +-0.0061 hits 88691 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@60 rays 1048576 hits 45600 hitrate 4.3% uniquetris 6034 p10t 533799 p50t 558181 p90t 634115
+  [far_side_fov30@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@60 optix_fast_build 0.4147 +-0.0052 hits 45600 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@60 ploc_greedy 0.5007 +-0.0073 hits 45600 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@75 rays 1048576 hits 25828 hitrate 2.5% uniquetris 4289 p10t 533707 p50t 558067 p90t 634258
+  [far_side_fov30@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@75 optix_fast_build 0.4055 +-0.0031 hits 25828 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@75 ploc_greedy 0.5120 +-0.0042 hits 25828 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@90 rays 1048576 hits 15293 hitrate 1.5% uniquetris 3067 p10t 533957 p50t 558211 p90t 634000
+  [far_side_fov30@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@90 optix_fast_build 0.4096 +-0.0053 hits 15293 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_side_fov30@90 ploc_greedy 0.5151 +-0.0072 hits 15293 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@30 rays 1048576 hits 420332 hitrate 40.1% uniquetris 17915 p10t 379950 p50t 447186 p90t 457123
+  [far_top_fov50@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@30 optix_fast_build 0.4618 +-0.0020 hits 420332 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@30 ploc_greedy 0.4014 +-0.0085 hits 420332 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@45 rays 1048576 hits 200144 hitrate 19.1% uniquetris 12730 p10t 294442 p50t 444174 p90t 457599
+  [far_top_fov50@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@45 optix_fast_build 0.3829 +-0.0081 hits 200144 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@45 ploc_greedy 0.3615 +-0.0072 hits 200144 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@50 rays 1048576 hits 159108 hitrate 15.2% uniquetris 11551 p10t 296059 p50t 444159 p90t 457824
+  [far_top_fov50@50]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@50 optix_fast_build 0.3653 +-0.0018 hits 159108 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@50 ploc_greedy 0.3482 +-0.0020 hits 159108 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@60 rays 1048576 hits 106709 hitrate 10.2% uniquetris 9293 p10t 302377 p50t 446029 p90t 458817
+  [far_top_fov50@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@60 optix_fast_build 0.3615 +-0.0061 hits 106709 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@60 ploc_greedy 0.3451 +-0.0055 hits 106709 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@75 rays 1048576 hits 60347 hitrate 5.8% uniquetris 6998 p10t 302255 p50t 446192 p90t 458791
+  [far_top_fov50@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@75 optix_fast_build 0.3522 +-0.0061 hits 60347 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@75 ploc_greedy 0.3441 +-0.0061 hits 60347 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@90 rays 1048576 hits 35526 hitrate 3.4% uniquetris 5383 p10t 302023 p50t 446256 p90t 458772
+  [far_top_fov50@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@90 optix_fast_build 0.3461 +-0.0072 hits 35526 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_top_fov50@90 ploc_greedy 0.3369 +-0.0028 hits 35526 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@30 rays 1048576 hits 257900 hitrate 24.6% uniquetris 11225 p10t 278334 p50t 335540 p90t 361555
+  [far_low_fov75@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@30 optix_fast_build 0.5089 +-0.0041 hits 257900 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@30 ploc_greedy 0.4014 +-0.0092 hits 257900 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@45 rays 1048576 hits 283355 hitrate 27.0% uniquetris 22721 p10t 281704 p50t 323034 p90t 356711
+  [far_low_fov75@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@45 optix_fast_build 0.4383 +-0.0020 hits 283355 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@45 ploc_greedy 0.5345 +-0.0052 hits 283355 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@60 rays 1048576 hits 213998 hitrate 20.4% uniquetris 19803 p10t 268283 p50t 307919 p90t 352189
+  [far_low_fov75@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@60 optix_fast_build 0.4157 +-0.0072 hits 213998 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@60 ploc_greedy 0.5499 +-0.0102 hits 213998 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@75 rays 1048576 hits 131191 hitrate 12.5% uniquetris 15095 p10t 256622 p50t 304396 p90t 351574
+  [far_low_fov75@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@75 optix_fast_build 0.3961 +-0.0069 hits 131191 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@75 ploc_greedy 0.4055 +-0.0072 hits 131191 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@90 rays 1048576 hits 77596 hitrate 7.4% uniquetris 11249 p10t 256049 p50t 304344 p90t 351743
+  [far_low_fov75@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@90 optix_fast_build 0.3685 +-0.0070 hits 77596 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin far_low_fov75@90 ploc_greedy 0.5212 +-0.0084 hits 77596 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@30 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 1555 p10t 696 p50t 1455 p90t 2179
+  [in_pipes_fov60@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@30 optix_fast_build 0.6760 +-0.0092 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@30 ploc_greedy 0.9509 +-0.0058 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@45 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 3671 p10t 611 p50t 1632 p90t 2480
+  [in_pipes_fov60@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@45 optix_fast_build 0.6745 +-0.0039 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@45 ploc_greedy 0.9677 +-0.0020 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@60 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 6780 p10t 528 p50t 1726 p90t 2953
+  [in_pipes_fov60@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@60 optix_fast_build 0.6858 +-0.0059 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@60 ploc_greedy 1.0127 +-0.0060 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@75 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 8258 p10t 468 p50t 1579 p90t 3015
+  [in_pipes_fov60@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@75 optix_fast_build 0.6584 +-0.0051 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@75 ploc_greedy 0.9861 +-0.0061 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@90 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 9264 p10t 430 p50t 1359 p90t 2915
+  [in_pipes_fov60@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@90 optix_fast_build 0.6287 +-0.0065 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_pipes_fov60@90 ploc_greedy 0.9421 +-0.0023 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@30 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 5190 p10t 5521 p50t 11076 p90t 15560
+  [in_frame_fov70@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@30 optix_fast_build 6.4573 +-0.0051 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@30 ploc_greedy 3.0452 +-0.0039 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@45 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 8000 p10t 2107 p50t 9127 p90t 15343
+  [in_frame_fov70@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@45 optix_fast_build 6.8154 +-0.0038 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@45 ploc_greedy 3.3108 +-0.0087 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@60 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 10807 p10t 2347 p50t 6488 p90t 13237
+  [in_frame_fov70@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@60 optix_fast_build 6.9632 +-0.0051 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@60 ploc_greedy 3.3094 +-0.0100 hits 1048576 differ 120
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@70 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 12927 p10t 2358 p50t 6028 p90t 11917
+  [in_frame_fov70@70]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@70 optix_fast_build 6.6683 +-0.0082 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@70 ploc_greedy 3.1785 +-0.0054 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@75 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 14281 p10t 2385 p50t 5878 p90t 11089
+  [in_frame_fov70@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@75 optix_fast_build 6.4799 +-0.0061 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@75 ploc_greedy 3.0983 +-0.0037 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@90 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 17814 p10t 2447 p50t 5181 p90t 9511
+  [in_frame_fov70@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@90 optix_fast_build 5.5324 +-0.0044 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_frame_fov70@90 ploc_greedy 2.6704 +-0.0039 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@30 rays 1048576 hits 1048436 hitrate 100.0% uniquetris 2924 p10t 1504 p50t 21082 p90t 51887
+  [in_yard_fov80@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@30 optix_fast_build 1.4301 +-0.0029 hits 1048436 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@30 ploc_greedy 0.9132 +-0.0050 hits 1048436 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@45 rays 1048576 hits 1046923 hitrate 99.8% uniquetris 4808 p10t 1488 p50t 21368 p90t 49978
+  [in_yard_fov80@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@45 optix_fast_build 1.3414 +-0.0051 hits 1046923 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@45 ploc_greedy 0.9042 +-0.0023 hits 1046923 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@60 rays 1048576 hits 1047203 hitrate 99.9% uniquetris 5595 p10t 1028 p50t 14237 p90t 29116
+  [in_yard_fov80@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@60 optix_fast_build 1.1264 +-0.0072 hits 1047203 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@60 ploc_greedy 0.7979 +-0.0022 hits 1047203 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@75 rays 1048576 hits 1044848 hitrate 99.6% uniquetris 6101 p10t 595 p50t 4162 p90t 26817
+  [in_yard_fov80@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@75 optix_fast_build 1.0023 +-0.0029 hits 1044848 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@75 ploc_greedy 0.7506 +-0.0031 hits 1044848 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@80 rays 1048576 hits 1045444 hitrate 99.7% uniquetris 6097 p10t 522 p50t 2815 p90t 26260
+  [in_yard_fov80@80]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@80 optix_fast_build 0.9554 +-0.0017 hits 1045444 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@80 ploc_greedy 0.6910 +-0.0054 hits 1045444 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@90 rays 1048576 hits 1046355 hitrate 99.8% uniquetris 6276 p10t 420 p50t 2056 p90t 24461
+  [in_yard_fov80@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@90 optix_fast_build 0.8622 +-0.0042 hits 1046355 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_yard_fov80@90 ploc_greedy 0.6554 +-0.0043 hits 1046355 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@30 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 2327 p10t 2091 p50t 2666 p90t 11970
+  [in_ground_fov70@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@30 optix_fast_build 0.7259 +-0.0071 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@30 ploc_greedy 0.8540 +-0.0062 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@45 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 3746 p10t 1973 p50t 2801 p90t 5866
+  [in_ground_fov70@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@45 optix_fast_build 0.6943 +-0.0112 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@45 ploc_greedy 0.8260 +-0.0048 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@60 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 5415 p10t 1893 p50t 2932 p90t 8803
+  [in_ground_fov70@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@60 optix_fast_build 0.6922 +-0.0082 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@60 ploc_greedy 0.8284 +-0.0114 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@70 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 6340 p10t 1854 p50t 2912 p90t 8750
+  [in_ground_fov70@70]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@70 optix_fast_build 0.6943 +-0.0024 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@70 ploc_greedy 0.8151 +-0.0051 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@75 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 6880 p10t 1836 p50t 2857 p90t 8505
+  [in_ground_fov70@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@75 optix_fast_build 0.6851 +-0.0014 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@75 ploc_greedy 0.8069 +-0.0072 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@90 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 8516 p10t 1797 p50t 2893 p90t 8297
+  [in_ground_fov70@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@90 optix_fast_build 0.7146 +-0.0061 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_ground_fov70@90 ploc_greedy 0.8018 +-0.0020 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@30 rays 1048576 hits 950296 hitrate 90.6% uniquetris 959 p10t 7210 p50t 14426 p90t 25974
+  [in_mid_fov50@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@30 optix_fast_build 1.0025 +-0.0034 hits 950296 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@30 ploc_greedy 0.7946 +-0.0041 hits 950296 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@45 rays 1048576 hits 1003225 hitrate 95.7% uniquetris 1684 p10t 4652 p50t 11350 p90t 25711
+  [in_mid_fov50@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@45 optix_fast_build 1.0789 +-0.0055 hits 1003225 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@45 ploc_greedy 0.8632 +-0.0070 hits 1003225 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@50 rays 1048576 hits 1009363 hitrate 96.3% uniquetris 1961 p10t 4119 p50t 10332 p90t 19355
+  [in_mid_fov50@50]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@50 optix_fast_build 1.0824 +-0.0064 hits 1009363 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@50 ploc_greedy 0.8632 +-0.0055 hits 1009363 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@60 rays 1048576 hits 1022479 hitrate 97.5% uniquetris 2638 p10t 3655 p50t 9269 p90t 17644
+  [in_mid_fov50@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@60 optix_fast_build 1.0570 +-0.0033 hits 1022479 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@60 ploc_greedy 0.8560 +-0.0041 hits 1022479 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@75 rays 1048576 hits 1033899 hitrate 98.6% uniquetris 3330 p10t 3020 p50t 8466 p90t 15492
+  [in_mid_fov50@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@75 optix_fast_build 1.0199 +-0.0024 hits 1033899 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@75 ploc_greedy 0.8489 +-0.0102 hits 1033899 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@90 rays 1048576 hits 1039951 hitrate 99.2% uniquetris 3654 p10t 2574 p50t 6633 p90t 14075
+  [in_mid_fov50@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@90 optix_fast_build 0.9544 +-0.0040 hits 1039951 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_mid_fov50@90 ploc_greedy 0.7938 +-0.0035 hits 1039951 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@30 rays 1048576 hits 1048576 hitrate 100.0% uniquetris 502 p10t 3292 p50t 4662 p90t 11793
+  [in_front_fov90@30]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@30 optix_fast_build 0.6912 +-0.0031 hits 1048576 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@30 ploc_greedy 0.9206 +-0.0042 hits 1048576 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@45 rays 1048576 hits 1048383 hitrate 100.0% uniquetris 1427 p10t 3121 p50t 5406 p90t 12212
+  [in_front_fov90@45]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@45 optix_fast_build 0.7205 +-0.0027 hits 1048383 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@45 ploc_greedy 0.9472 +-0.0034 hits 1048383 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@60 rays 1048576 hits 1038631 hitrate 99.1% uniquetris 2331 p10t 3038 p50t 5976 p90t 12194
+  [in_front_fov90@60]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@60 optix_fast_build 0.6984 +-0.0017 hits 1038631 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@60 ploc_greedy 0.9350 +-0.0021 hits 1038631 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@75 rays 1048576 hits 1032318 hitrate 98.4% uniquetris 2994 p10t 3018 p50t 5836 p90t 11956
+  [in_front_fov90@75]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@75 optix_fast_build 0.6543 +-0.0044 hits 1032318 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@75 ploc_greedy 0.9042 +-0.0051 hits 1032318 differ 0
+  METRIC C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@90 rays 1048576 hits 1013366 hitrate 96.6% uniquetris 3262 p10t 2161 p50t 5392 p90t 11576
+  [in_front_fov90@90]
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@90 optix_fast_build 0.6042 +-0.0020 hits 1013366 differ 0
+  RESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin in_front_fov90@90 ploc_greedy 0.8571 +-0.0011 hits 1013366 differ 0
+BUILDRESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin optix_fast_build 81.7856
+BUILDRESULT C:/Users/david/AppData/Local/Temp/claude/s/912400895838/scratchpad/meshes/powerplant.bin ploc_greedy 51.4099

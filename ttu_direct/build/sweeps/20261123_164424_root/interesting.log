@@ -1,0 +1,37 @@
+# root sweep, scene random1000, 2048 rays, root complet, 64 candidates
+BASELINE {"id": "base", "status": "ok", "ms": 0.0328, "rays": 2048, "expected_hits": 204, "ttu_hits_guess": 101, "tp": 6, "fp": 95, "fn": 198, "t_match": 0, "prim_match": 0, "changed_vs_base": 0, "changed_on_hit_rays": 0, "cyc_mean": 885, "cyc_min": 481, "cyc_max": 1223, "cyc_mean_hit": 896, "cyc_mean_miss": 884, "patterns_0x300": 3, "top": [["00000000 00000000 00000000 e0000019", 1947], ["ffffffff ffffffff ffffffff ffffffff", 51], ["00000000 00000000 00000000 e000001a", 50]], "patterns_0x310": 1, "patterns_0x380": 1, "mask": ""}
+ty03_complet_sh0_w01 0x100=0x0,0x0,0x0,0x3000000                fault: CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access was encountered
+ty03_complet_sh0_w23 0x100=0x4400000,0xb,0x4400000,0x300000b    fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh3_w01 0x100=0x64c80000,0xa,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh3_w23 0x100=0x4400000,0xb,0x60880000,0x3000001   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh4_w01 0x100=0xb4040000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh4_w23 0x100=0x4400000,0xb,0xb0440000,0x3000000   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh5_w01 0x100=0x5c620000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh5_w23 0x100=0x4400000,0xb,0x58220000,0x3000000   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh6_w01 0x100=0x28510000,0xb,0x0,0x3000000         fault: CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access was encountered
+ty03_complet_sh6_w23 0x100=0x4400000,0xb,0x2c110000,0x3000000   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh7_w01 0x100=0x12488000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh7_w23 0x100=0x4400000,0xb,0x16088000,0x3000000   2048 rays changed (204 on CPU-hit rays); first_0x380 = 16088000 03000000 00000000 00000000
+ty03_complet_sh8_w01 0x100=0xf444000,0xb,0x0,0x3000000          fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh8_w23 0x100=0x4400000,0xb,0xb044000,0x3000000    fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh12_w01 0x100=0x4f04400,0xb,0x0,0x3000000          fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_complet_sh12_w23 0x100=0x4400000,0xb,0xb04400,0x3000000     fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh0_w01 0x100=0x0,0x0,0x0,0x3000000                fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh0_w23 0x100=0x4400000,0xb,0x4400000,0x300000b    fault: CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access was encountered
+ty03_buf_sh3_w01 0x100=0x64c80000,0xa,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh3_w23 0x100=0x4400000,0xb,0x60880000,0x3000001   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh4_w01 0x100=0xb4040000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh4_w23 0x100=0x4400000,0xb,0xb0440000,0x3000000   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh5_w01 0x100=0x5c620000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh5_w23 0x100=0x4400000,0xb,0x58220000,0x3000000   fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh6_w01 0x100=0x28510000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh6_w23 0x100=0x4400000,0xb,0x2c110000,0x3000000   fault: CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access was encountered
+ty03_buf_sh7_w01 0x100=0x12488000,0xb,0x0,0x3000000         fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh7_w23 0x100=0x4400000,0xb,0x16088000,0x3000000   2048 rays changed (204 on CPU-hit rays); first_0x380 = 16088000 03000000 00000000 00000000
+ty03_buf_sh8_w01 0x100=0xf444000,0xb,0x0,0x3000000          fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh8_w23 0x100=0x4400000,0xb,0xb044000,0x3000000    fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh12_w01 0x100=0x4f04400,0xb,0x0,0x3000000          fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_buf_sh12_w23 0x100=0x4400000,0xb,0xb04400,0x3000000     fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_leaf_sh0_w01 0x100=0x3a00,0x0,0x0,0x3000000             fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_leaf_sh0_w23 0x100=0x4400000,0xb,0x4403a00,0x300000b    fault: CUDA_ERROR_LAUNCH_TIMEOUT: the launch timed out and was terminated
+ty03_leaf_sh3_w01 0x100=0x64c80740,0xa,0x0,0x3000000         fault: CUDA_ERROR_ILLEGAL_ADDRESS: an illegal memory access was encountered

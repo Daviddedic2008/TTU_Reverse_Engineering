@@ -125,8 +125,12 @@ def _update_regcount(data: bytearray, sec_name: str, target_regs: int) -> None:
             struct.pack_into("<I", data, hdr + 0x2C, (sh_info & 0x00FFFFFF) | (target_regs << 24))
 
 
-def patch_cubin_with_ttu(in_cubin: Path, out_cubin: Path, sm: str = "89") -> Dict[str, int]:
-    """Patch generated TTU traversal instructions into a placeholder cubin using EOSS."""
+def patch_cubin_with_ttu(in_cubin: Path, out_cubin: Path, sm: str = "89",
+                         export_regs: Tuple[int, int, int, int] = (32, 33, 34, 35)) -> Dict[str, int]:
+    """Patch generated TTU traversal instructions into a placeholder cubin using EOSS.
+
+    export_regs: the four registers copied to the kernel's outputs (hit, dist, u, v) after the TTULDs.
+    Default = slot 0x300 (prim/flags, t, u, v); others expose the remaining result slots for diagnosis."""
     spec = ISASpec.load(sm=sm)
     enc = Encoder(spec)
     patcher = BinaryPatcher(in_cubin)
@@ -273,7 +277,7 @@ def patch_cubin_with_ttu(in_cubin: Path, out_cubin: Path, sm: str = "89") -> Dic
 
     # Wait on SB1 (dst_wr_sb=1) & all scoreboards before consuming TTULD results
     stream.append(make_nop(stall=6, wt_bar=0x3F))
-    for i, r in enumerate((32, 33, 34, 35)):
+    for i, r in enumerate(export_regs):
         stream.append(make_mov_rr(64 + i, r))
     for r in range(18):
         stream.append(make_mov_rr(r, 46 + r))
