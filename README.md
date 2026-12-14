@@ -1,5 +1,8 @@
 # TTUPROFILER: custom BVHs for the NVIDIA RT core (SM89)
 
+<img width="700" height="693" alt="image" src="https://github.com/user-attachments/assets/8075dcfc-3507-4680-8bfd-df7d2518b83a" />
+
+
 Builds BVHs, encodes them in the RT core's own memory format, and traverses them on the RT core.
 Two builders, compared against NVIDIA's own (OptiX fast build / fast trace):
 the **H-PLOC builder** (GPU, `hploc/`) and **PLOC-CPU** (`bvh/ploc_build.cpp`). Target: RTX 4050 Laptop (SM89), driver 616.56, CUDA 12.5, OptiX SDK 9.1.
