@@ -26,3 +26,12 @@ hploc/scenes/bistro.bin
 scenes/*.bin
 scenes/*.mat
 reports/pathtrace_img/
+
+# meshes downloaded by the scene generators
+scenes/downloads/
+
+# OptiX/driver code dumped by optix_dump/optix_elfscan (NVIDIA binaries: regenerate locally, do not redistribute)
+optix_dump/dump/
+optix_dump/text/
+optix_dump/text2/
+optix_dump/*.sass

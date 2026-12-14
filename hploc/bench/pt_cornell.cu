@@ -5,7 +5,7 @@
 #define PT_SPP   params.samples_per_launch
 #endif
 // Derived from the OptiX 9.1 SDK sample optixPathTracer.cu (NVIDIA, BSD-3). Change: per-triangle
-// material in vertices[3*prim].w (0 white, 1 green, 2 red, 3 light, 4 mirror, 5 glass, 6 rough mirror), specular-aware emission.
+// material in vertices[3*prim].w (0 white, 1 green, 2 red, 3 light, 4 mirror, 5 glass, 6 purple glossy, 7 purple glass), specular-aware emission.
 /*
  * SPDX-FileCopyrightText: Copyright (c) 2019 - 2024  NVIDIA CORPORATION & AFFILIATES. All rights reserved.
  * SPDX-License-Identifier: BSD-3-Clause
@@ -357,8 +357,10 @@ extern "C" __global__ void __closesthit__radiance()
 
     const int    mat  = (int)rt_data->vertices[ vert_idx_offset ].w;
     const bool   spec = ( prd.depth & 0x10000u ) != 0;  // bit 16 of depth: the last bounce was a mirror
+    const unsigned diffuseSeen = prd.depth & 0x20000u;  // bit 17: a diffuse bounce happened (then light via mirrors/glass = caustic, skipped)
     prd.depth &= 0xffffu;
-    const bool   seeEmit = prd.depth == 0 || spec;  // light seen directly or through mirrors (NEE covers the rest)
+    const bool   seeEmit = prd.depth == 0 || ( spec && !diffuseSeen );
+    prd.depth |= diffuseSeen;  // light seen directly or through mirrors (NEE covers the rest)
 #ifdef CUBE_LIGHT
     // the cube as seen (directly or in mirrors): its colour scaled to peak 1 so it reads as coloured, not white
     const float3 Le  = params.light.emission;
@@ -395,7 +397,7 @@ extern "C" __global__ void __closesthit__radiance()
         storeClosesthitRadiancePRD( prd );
         return;
     }
-    if( mat == 5 )  // glass (n = 1.5): Fresnel-weighted choice of reflection or refraction; needs outward normals
+    if( mat == 5 || mat == 7 )  // glass (7: purple tint) (n = 1.5): Fresnel-weighted choice of reflection or refraction; needs outward normals
     {
         const bool   entering = dot( ray_dir, N_0 ) < 0.0f;
         const float3 n   = entering ? N_0 : -N_0;
@@ -405,7 +407,7 @@ extern "C" __global__ void __closesthit__radiance()
         const float  F   = k < 0.0f ? 1.0f : 0.04f + 0.96f * powf( 1.0f - ( entering ? c : sqrtf( k ) ), 5.0f );
         prd.direction    = sutil::rnd( prd.seed ) < F ? reflect( ray_dir, n ) : normalize( eta * ray_dir + ( eta * c - sqrtf( fmaxf( k, 0.0f ) ) ) * n );
         prd.origin       = P;
-        prd.attenuation *= make_float3( 0.97f, 0.99f, 1.0f );
+        prd.attenuation *= mat == 7 ? make_float3( 0.86f, 0.62f, 0.96f ) : make_float3( 0.97f, 0.99f, 1.0f );
         prd.radiance     = make_float3( 0.0f );
         prd.done         = false;
         prd.depth       |= 0x10000u;  // specular: light seen through it counts
@@ -438,6 +440,7 @@ extern "C" __global__ void __closesthit__radiance()
         prd.origin    = P;
 
         prd.attenuation *= diff;
+        prd.depth       |= 0x20000u;
     }
 
     const float z1 = sutil::rnd(seed);
