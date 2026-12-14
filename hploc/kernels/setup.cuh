@@ -45,6 +45,40 @@ __global__ void __launch_bounds__(kBlock) boundsKernel(const float* __restrict__
         }
 }
 
+// Split-triangle input (HplocRefs): leaf i is a piece with its own clipped box; centroid = box centre.
+__global__ void __launch_bounds__(kBlock) refBoundsKernel(const float* __restrict__ boxes, uint32_t n, uint32_t* counters,
+                                                          Node* nodes, float* cen) {
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    float c[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, C[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
+    if (i < n) {
+        float lo[3], hi[3];
+        for (int a = 0; a < 3; ++a) { lo[a] = boxes[6 * (size_t)i + a]; hi[a] = boxes[6 * (size_t)i + 3 + a]; }
+        for (int a = 0; a < 3; ++a) c[a] = C[a] = 0.5f * (lo[a] + hi[a]);
+        storeNode(nodes, i, lo, hi, i);
+        for (int a = 0; a < 3; ++a) cen[3 * (size_t)i + a] = c[a];
+    }
+    for (int a = 0; a < 3; ++a)
+        for (int o = 16; o; o >>= 1) {
+            c[a] = fminf(c[a], __shfl_xor_sync(kFull, c[a], o));
+            C[a] = fmaxf(C[a], __shfl_xor_sync(kFull, C[a], o));
+        }
+    if ((threadIdx.x & 31) == 0)
+        for (int a = 0; a < 3; ++a) {
+            atomicMin(&counters[cBounds + a], orderedBits(c[a]));
+            atomicMax(&counters[cBounds + 3 + a], orderedBits(C[a]));
+        }
+}
+// Caller-supplied sort keys (HplocRefs::keys) in place of Morton codes.
+__global__ void __launch_bounds__(kBlock) givenKeyKernel(const uint32_t* __restrict__ keys, uint32_t n, uint32_t* codes,
+                                                         uint32_t* ids, uint32_t* parent, uint64_t* slots) {
+    const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    codes[i] = keys[i];
+    ids[i] = i;
+    parent[i] = kInvalid;
+    slots[i] = kInvalid64;
+}
+
 // 30-bit Morton code of point c in the centroid bounds: 10 bits per axis, x highest of each triple.
 // kExtended: the extended code of passes/extended_morton.cuh instead.
 template <bool kExtended>

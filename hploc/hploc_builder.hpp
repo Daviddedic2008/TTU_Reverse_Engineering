@@ -36,6 +36,19 @@ struct HplocOptions {
     int sizeBitsPos = -1;         // >= 0: 3 size-class bits in the key after this many spatial bits (0-27)
     int reinsertIterations = 0;   // > 0: rounds of targeted reinsertion on the binary BVH
     float reinsertRatio = 8.0f;   // reinsertion candidates: area >= ratio x their sibling's area
+    bool spatialSplits = false;   // SAH-guided spatial split partitioning before H-PLOC (passes/spatial_split.cuh)
+    int splitStop = 4096;         //   partitions of at most this many references go to H-PLOC whole
+    float splitBudget = 0.3f;     //   most duplicated references, as a fraction of the triangle count
+    float splitAlpha = 1e-3f;     //   bin a spatial split only where the object split's children overlap > alpha x root area
+    int splitDepth = 10;          //   most partition levels (path bits of the sort key)
+};
+
+// Optional input for split triangles: the leaves are pieces (references), several per triangle.
+struct HplocRefs {
+    const float* boxes = nullptr;     // device, 6 floats per piece: lo xyz, hi xyz (clipped to the piece)
+    const uint32_t* prim = nullptr;   // device, the triangle (index into dVerts) of each piece
+    const uint32_t* keys = nullptr;   // device, optional 30-bit sort keys; null = Morton codes of the box centres
+    uint32_t triCount = 0;            // triangles in dVerts (sets the primitive-ID width)
 };
 
 class HplocBuilder {
@@ -48,7 +61,7 @@ public:
     // dVerts: device array of 9 floats per triangle (3 vertices). Enqueues the full build on
     // `stream` and returns at once: no host synchronization, no host<->device transfers.
     // Primitive IDs are the triangle indices. Needs 2 <= n <= maxTris < 2^26.
-    void build(const float* dVerts, uint32_t n, cudaStream_t stream = 0);
+    void build(const float* dVerts, uint32_t n, cudaStream_t stream = 0, const HplocRefs* refs = nullptr);  // refs: n = pieces
 
     void* bvh() const { return out_; }  // root complet at offset 0
     size_t bvhBytes() const { return (size_t)capUnits_ * 128; }  // allocated
@@ -59,12 +72,14 @@ public:
     uint32_t blockCount() const;
     bool overflowed() const;    // the output did not fit (see outputBytesPerTri)
     uint32_t reinsertedCount() const;  // moves applied by the reinsertion pass
+    uint32_t leafCount() const;
+                                       // ^ leaves built: triangles, or pieces with spatial splits
 
 private:
     uint32_t counter(int i) const;
 
     HplocOptions opt_;
-    uint32_t maxTris_, capUnits_ = 0;
+    uint32_t maxTris_, cap_ = 0, capUnits_ = 0;  // cap_: leaf capacity (triangles + split budget)
     void* out_ = nullptr;
     uint32_t *codesA_ = nullptr, *codesB_ = nullptr, *ids_ = nullptr;  // sort: Morton codes, triangle IDs
     float* cen_ = nullptr;          // centroids (setup)
@@ -81,6 +96,12 @@ private:
     void* moves_ = nullptr;
     unsigned long long* lock_ = nullptr;
     uint32_t *dirty_ = nullptr, *need_ = nullptr, *arrive_ = nullptr, *dirtyList_ = nullptr;
+    // pass: spatial splits
+    uint32_t* refPrim_ = nullptr;   // leaf -> triangle
+    void* splitScratch_ = nullptr;  // reference ping-pong buffers (aliases out_ when it is big enough)
+    void *pnodes_ = nullptr, *pemits_ = nullptr, *ptiles_ = nullptr, *pemitTiles_ = nullptr, *pcounters_ = nullptr;
+    uint32_t *objBins_ = nullptr, *spaBins_ = nullptr;
+    uint32_t maxPNodes_ = 0, maxFlags_ = 0, maxTiles_ = 0;
 };
 
 }  // namespace ttu

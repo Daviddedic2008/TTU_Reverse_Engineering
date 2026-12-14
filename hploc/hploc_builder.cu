@@ -14,6 +14,7 @@
 #include "kernels/setup.cuh"
 #include "passes/reinsert.cuh"
 #include "passes/size_bits.cuh"
+#include "passes/spatial_split.cuh"
 
 #define HCK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
     fprintf(stderr, "H-PLOC %s: %s\n", #x, cudaGetErrorString(e_)); exit(2); } } while (0)
@@ -44,10 +45,17 @@ CollapseFn collapseFor(const HplocOptions& o) {
 
 HplocBuilder::HplocBuilder(uint32_t maxTris, const HplocOptions& options) : opt_(options), maxTris_(maxTris) {
     if (maxTris < 2 || maxTris >= (1u << 26)) throw std::runtime_error("H-PLOC: 2 <= n < 2^26");
-    const size_t n = maxTris;
-    capUnits_ = 2 * maxTris + 1;  // worst case: every triangle its own block, n - 1 complets
+    // Leaf capacity: the triangles, plus the duplicate budget and a little slack with spatial splits.
+    cap_ = maxTris;
+    if (opt_.spatialSplits) {
+        if (opt_.reinsertIterations > 0) throw std::runtime_error("H-PLOC: spatial splits and reinsertion cannot be combined");
+        cap_ = (uint32_t)std::min<double>((1u << 26) - 2, maxTris + std::ceil(opt_.splitBudget * maxTris) + maxTris / 100 + 4096);
+        cap_ = (cap_ + 1) & ~1u;  // even: the second reference buffer stays 8-byte aligned
+    }
+    const size_t n = cap_;
+    capUnits_ = 2 * cap_ + 1;  // worst case: every leaf its own block, n - 1 complets
     if (opt_.outputBytesPerTri > 0.0f)
-        capUnits_ = (uint32_t)std::min<double>(capUnits_, std::ceil(opt_.outputBytesPerTri * maxTris / 128.0) + 64);
+        capUnits_ = (uint32_t)std::min<double>(capUnits_, std::ceil(opt_.outputBytesPerTri * cap_ / 128.0) + 64);
     HCK(cudaMalloc(&out_, bvhBytes()));
     HCK(cudaMalloc((void**)&codesA_, n * 4));
     HCK(cudaMalloc((void**)&codesB_, n * 4));
@@ -76,6 +84,22 @@ HplocBuilder::HplocBuilder(uint32_t maxTris, const HplocOptions& options) : opt_
         HCK(cudaMemset(lock_, 0, 2 * n * 8));
         for (uint32_t* a : {dirty_, need_, arrive_}) HCK(cudaMemset(a, 0, n * 4));
     }
+    if (opt_.spatialSplits) {
+        HCK(cudaMalloc((void**)&refPrim_, n * 4));
+        const size_t refBytes = 2 * n * 28;  // two buffers: 6 floats + prim per reference
+        if (bvhBytes() >= refBytes) splitScratch_ = out_;  // collapse writes out_ only at the very end
+        else HCK(cudaMalloc(&splitScratch_, refBytes));
+        maxPNodes_ = (uint32_t)(n / (opt_.splitStop + 1) + 2);
+        maxFlags_ = std::min<uint32_t>(maxPNodes_, 16384);
+        maxTiles_ = (uint32_t)(n / kTile + 2 * maxPNodes_ + 2);
+        HCK(cudaMalloc(&pnodes_, 2 * (size_t)maxPNodes_ * sizeof(PNode)));
+        HCK(cudaMalloc(&pemits_, 2 * (size_t)maxPNodes_ * sizeof(PEmit)));
+        HCK(cudaMalloc(&ptiles_, (size_t)maxTiles_ * sizeof(PTile)));
+        HCK(cudaMalloc(&pemitTiles_, (size_t)maxTiles_ * sizeof(PTile)));
+        HCK(cudaMalloc(&pcounters_, sizeof(PCounters)));
+        HCK(cudaMalloc((void**)&objBins_, (size_t)maxPNodes_ * 3 * kSB * kObjF * 4));
+        HCK(cudaMalloc((void**)&spaBins_, (size_t)maxFlags_ * 3 * kSB * kSpaF * 4));
+    }
     cub::DeviceRadixSort::SortPairs(nullptr, cubTempBytes_, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
     HCK(cudaMalloc(&cubTemp_, cubTempBytes_));
     int dev = 0, sms = 0, perSm = 0;  // the collapse kernel is persistent: one wave of blocks
@@ -89,30 +113,65 @@ HplocBuilder::~HplocBuilder() {
     for (void* p : {out_, (void*)codesA_, (void*)codesB_, (void*)ids_, (void*)cen_, (void*)slots_, (void*)info_, nodes_,
                     (void*)cnt_, (void*)clusters_, (void*)parent_, (void*)counters_, cubTemp_, (void*)cost_,
                     (void*)par_, (void*)cand_, moves_, (void*)lock_, (void*)dirty_, (void*)need_, (void*)arrive_,
-                    (void*)dirtyList_})
+                    (void*)dirtyList_, (void*)refPrim_, pnodes_, pemits_, ptiles_, pemitTiles_, pcounters_, (void*)objBins_,
+                    (void*)spaBins_})
         if (p) cudaFree(p);
+    if (splitScratch_ && splitScratch_ != out_) cudaFree(splitScratch_);
 }
 
-void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st) {
+void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const HplocRefs* refs) {
     if (n < 2 || n > maxTris_) throw std::runtime_error("H-PLOC: bad triangle count");
+    const bool split = opt_.spatialSplits && !refs;
     Node* nodes = static_cast<Node*>(nodes_);
     uint32_t bits = 12;  // triangle-index width class of the blocks
-    while (bits < 28 && ((n - 1) >> bits) != 0) bits += 4;
+    const uint32_t maxPrim = refs ? refs->triCount - 1 : n - 1;  // with spatial splits n is the triangle count
+    while (bits < 28 && (maxPrim >> bits) != 0) bits += 4;
     const uint32_t cls = (28 - bits) / 4;
     size_t tb = cubTempBytes_;
 
     // 1. setup
     initKernel<<<1, 32, 0, st>>>(counters_, n);
-    boundsKernel<<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, nodes, cen_);
-    if (opt_.sizeBitsPos >= 0)  // pass: size bits
+    uint32_t leaves = n;  // leaf slots H-PLOC and the sort see (the real count is on the device)
+    if (split) {  // pass: spatial split partitioning writes the leaves, keys and IDs directly
+        leaves = cap_;
+        const SplitParams P{(uint32_t)opt_.splitStop, maxPNodes_, maxFlags_, (uint32_t)(opt_.splitBudget * n), (uint32_t)opt_.splitDepth,
+                            cap_, opt_.splitAlpha};
+        float* bx[2] = {static_cast<float*>(splitScratch_), static_cast<float*>(splitScratch_) + 7 * (size_t)cap_};
+        uint32_t* pr[2] = {reinterpret_cast<uint32_t*>(bx[0] + 6 * (size_t)cap_), reinterpret_cast<uint32_t*>(bx[1] + 6 * (size_t)cap_)};
+        PNode* lists[2] = {static_cast<PNode*>(pnodes_), static_cast<PNode*>(pnodes_) + maxPNodes_};
+        PCounters* pc = static_cast<PCounters*>(pcounters_);
+        PTile *tiles = static_cast<PTile*>(ptiles_), *etiles = static_cast<PTile*>(pemitTiles_);
+        PEmit* emits = static_cast<PEmit*>(pemits_);
+        const unsigned tileGrid = (unsigned)collapseBlocks_ * 2, nodeGrid = 64;
+        splitInitKernel<<<grid(n), kBlock, 0, st>>>(dVerts, n, bx[0], pr[0], lists[0], pc);
+        for (int lvl = 0; lvl < opt_.splitDepth; ++lvl) {
+            const int c = lvl & 1, x = c, y = c ^ 1;
+            levelBeginKernel<<<1, 1, 0, st>>>(pc, c ^ 1);
+            splitPrepKernel<<<tileGrid, kBlock, 0, st>>>(lists[c], pc, c, tiles, objBins_);
+            if (lvl == 0) splitBoundsKernel<<<tileGrid, 256, 0, st>>>(lists[c], tiles, pc, bx[x]);  // later levels: from the scatter
+            splitObjBinKernel<<<tileGrid, 256, 0, st>>>(lists[c], tiles, pc, bx[x], objBins_);
+            splitObjEvalKernel<<<tileGrid, 256, 0, st>>>(lists[c], pc, c, objBins_, spaBins_, P);
+            splitSpaBinKernel<<<tileGrid, 256, 0, st>>>(lists[c], tiles, pc, bx[x], pr[x], dVerts, spaBins_);
+            splitDecideKernel<<<tileGrid, 256, 0, st>>>(lists[c], pc, c, spaBins_, P);
+            splitAllocKernel<<<nodeGrid, 128, 0, st>>>(lists[c], lists[c ^ 1], emits, etiles, pc, c, P, counters_);
+            splitScatterKernel<<<tileGrid, 256, 0, st>>>(lists[c], lists[c ^ 1], tiles, pc, bx[x], pr[x], dVerts, bx[y], pr[y]);
+            splitEmitKernel<<<tileGrid, 256, 0, st>>>(emits, etiles, pc, bx[y], pr[y], nodes, codesA_, ids_, parent_, slots_, refPrim_);
+        }
+        splitFinishKernel<<<grid(cap_), kBlock, 0, st>>>(pc, cap_, counters_, codesA_, ids_, parent_, slots_);
+    } else if (refs) refBoundsKernel<<<grid(n), kBlock, 0, st>>>(refs->boxes, n, counters_, nodes, cen_);
+    else boundsKernel<<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, nodes, cen_);
+    if (split) {
+    } else if (refs && refs->keys)  // (spatial splits wrote their keys above)
+        givenKeyKernel<<<grid(n), kBlock, 0, st>>>(refs->keys, n, codesA_, ids_, parent_, slots_);
+    else if (opt_.sizeBitsPos >= 0)  // pass: size bits
         sizeKeyKernel<<<grid(n), kBlock, 0, st>>>(cen_, nodes, n, counters_, codesA_, ids_, parent_, slots_, opt_.sizeBitsPos);
     else
         keyFor(opt_)<<<grid(n), kBlock, 0, st>>>(cen_, n, counters_, codesA_, ids_, parent_, slots_);
     // 2. sort (stable: equal codes keep index order; leaves start as the sorted IDs)
-    cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits, st);
+    cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)leaves, 0, kMortonBits, st);
     // 3. H-PLOC
     if (opt_.reinsertIterations > 0) HCK(cudaMemsetAsync(counters_ + cReinserted, 0, 12, st));  // + cCand, cDirty
-    hplocFor(opt_)<<<grid(n), kBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, cost_,
+    hplocFor(opt_)<<<grid(leaves), kBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, cost_,
                                                ReinsertSetup{par_, cand_, candCap_, opt_.reinsertRatio});
     // pass: reinsertion (H-PLOC has recorded parents and candidates)
     for (int it = 0; it < opt_.reinsertIterations; ++it) {
@@ -126,7 +185,7 @@ void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st) {
     }
     // 4. collapse + encode
     collapseFor(opt_)<<<collapseBlocks_, kBlock, 0, st>>>(nodes, cnt_, slots_, info_, dVerts, cls, counters_,
-                                                          static_cast<uint32_t*>(out_), capUnits_, cost_);
+                                                          static_cast<uint32_t*>(out_), capUnits_, cost_, split ? refPrim_ : refs ? refs->prim : nullptr);
     HCK(cudaGetLastError());
     // Submit now: under Windows WDDM the driver otherwise holds the batch back until the next
     // synchronizing call, which costs ~1.4 ms of idle GPU on the dragon. Does not block.
@@ -142,6 +201,7 @@ uint32_t HplocBuilder::completCount() const { return counter(cAlloc) - counter(c
 uint32_t HplocBuilder::blockCount() const { return counter(cBlocks); }
 bool HplocBuilder::overflowed() const { return counter(cOverflow) != 0; }
 uint32_t HplocBuilder::reinsertedCount() const { return opt_.reinsertIterations > 0 ? counter(cReinserted) : 0; }  // only cleared when on
+uint32_t HplocBuilder::leafCount() const { return counter(cRefs); }
 size_t HplocBuilder::usedBytes() const { return (size_t)counter(cAlloc) * 128; }
 
 }  // namespace ttu

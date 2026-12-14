@@ -21,3 +21,8 @@ hploc/scenes/bistro.bin
 *.lib
 *.obj
 *.npy
+
+# generated scenes (regenerate with hploc/demo/mkcornell_simple.py) and report images
+scenes/*.bin
+scenes/*.mat
+reports/pathtrace_img/

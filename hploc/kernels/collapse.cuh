@@ -159,7 +159,8 @@ template <bool kFill, bool kSahLeaves>
 __global__ void __launch_bounds__(kBlock) collapseKernel(const Node* __restrict__ nodes, const uint32_t* __restrict__ cnt,
                                                      uint64_t* slots, uint32_t* info,
                                                      const float* __restrict__ v, uint32_t cls, uint32_t* counters,
-                                                     uint32_t* out, uint32_t capUnits, const float* __restrict__ cost) {
+                                                     uint32_t* out, uint32_t capUnits, const float* __restrict__ cost,
+                                                     const uint32_t* __restrict__ refPrim) {  // refPrim: leaf -> triangle (split pieces), or null
     __shared__ uint32_t sPrim[kGroupsPerBlock][kMaxStream];
     __shared__ uint32_t sW[kGroupsPerBlock][32];
     __shared__ uint32_t sBlk[kGroupsPerBlock][kStage][32];
@@ -331,7 +332,7 @@ __global__ void __launch_bounds__(kBlock) collapseKernel(const Node* __restrict_
         const uint32_t off = incl - pc;            // my leaf's first stream position
         const uint32_t T = gShfl(incl, kGroup - 1);  // triangles in the stream
 #pragma unroll
-        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k];
+        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = refPrim ? __ldg(refPrim + p[k]) : p[k];
         __syncwarp();
         for (int s = 0; s < kSlots; ++s) {  // warm L1 with my triangles; the packing loop loads them
             const uint32_t t = gl + kGroup * s;

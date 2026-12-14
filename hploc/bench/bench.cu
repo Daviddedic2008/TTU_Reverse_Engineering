@@ -24,6 +24,7 @@
 #include <optix_stubs.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -35,6 +36,9 @@
 #include <vector>
 
 #include "../hploc_builder.hpp"
+#include "ssplit.hpp"
+#include <sutil/vec_math.h>
+#include <optixPathTracer.h>  // OptiX SDK sample (Params, HitGroupData, payload semantics); -I<SDK>/SDK/optixPathTracer
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
     fprintf(stderr, "CUDA %s: %s (line %d)\n", #x, cudaGetErrorString(e_), __LINE__); exit(2); } } while (0)
@@ -286,6 +290,17 @@ static RtPipe makeRtPipeline(OptixDeviceContext ctx, const std::string& irPath) 
     return p;
 }
 
+// BENCH_DUMP=prefix: also write each built tree to <prefix>_<tree>.bin (ttu_run/bvh_sah.py reads them).
+static void dumpTree(const char* tree, CUdeviceptr p, size_t bytes) {
+    const char* pre = getenv("BENCH_DUMP");
+    if (!pre) return;
+    std::vector<char> h(bytes);
+    CK(cudaMemcpy(h.data(), (void*)p, bytes, cudaMemcpyDeviceToHost));
+    const std::string path = std::string(pre) + "_" + tree + ".bin";
+    FILE* f = fopen(path.c_str(), "wb");
+    if (f) { fwrite(h.data(), 1, bytes, f); fclose(f); printf("  dumped %s (%.1f MB)\n", path.c_str(), bytes / 1048576.0); }
+}
+
 int main(int argc, char** argv) {
     if (argc < 3) { fprintf(stderr, "usage: see bench.cu\n"); return 1; }
     const std::string sceneName = argv[1];
@@ -296,8 +311,11 @@ int main(int argc, char** argv) {
     std::string depthDir;
     float cam[10];
     bool camSet = false, fastTrace = false;
+    ssplit::Params sp;  // --ssplit stop budget: SAH spatial-split partitioning (CPU prototype) before H-PLOC
+    bool ssplitOn = false, ssplitKeys = true;
     std::string order = "BTP";
     int flyLaps = 0;
+    int ptFrames = 0, ptSpp = 0;  // --pathtrace frames spp: the OptiX SDK's optixPathTracer on each BVH (pt_sdk.optixir)
     bool useOptix = false;  // --optix (with --flyhot): trace via optixTrace (bench_rt.optixir next to the cubin)
     int bounces = 0;  // --bounces B: primary + B diffuse bounces + shadow rays per hit, per view (or default camera)  // --flyhot laps: each BVH flies the whole --views path on its own, caches hot
     for (int a = 3; a < argc; ++a) {
@@ -309,10 +327,19 @@ int main(int argc, char** argv) {
         else if (s == "--reinsert" && a + 1 < argc) opt.reinsertIterations = atoi(argv[++a]);
         else if (s == "--rratio" && a + 1 < argc) opt.reinsertRatio = (float)atof(argv[++a]);
         else if (s == "--fasttrace") fastTrace = true;
+        else if (s == "--ssplit" && a + 2 < argc) { ssplitOn = true; sp.stopSize = atoi(argv[++a]); sp.budget = (float)atof(argv[++a]); }
+        else if (s == "--ssplit-nokeys") ssplitKeys = false;
+        else if (s == "--gsplit") opt.spatialSplits = true;
+        else if (s == "--gsplit-stop" && a + 1 < argc) opt.splitStop = atoi(argv[++a]);
+        else if (s == "--gsplit-depth" && a + 1 < argc) opt.splitDepth = atoi(argv[++a]);
+        else if (s == "--gsplit-alpha" && a + 1 < argc) opt.splitAlpha = (float)atof(argv[++a]);
+        else if (s == "--ssplit-alpha" && a + 1 < argc) sp.alpha = (float)atof(argv[++a]);
+        else if (s == "--ssplit-depth" && a + 1 < argc) sp.pathBits = atoi(argv[++a]);
         else if (s == "--order" && a + 1 < argc) order = argv[++a];
         else if (s == "--flyhot" && a + 1 < argc) flyLaps = atoi(argv[++a]);
         else if (s == "--bounces" && a + 1 < argc) bounces = atoi(argv[++a]);
         else if (s == "--optix") useOptix = true;
+        else if (s == "--pathtrace" && a + 2 < argc) { useOptix = true; ptFrames = atoi(argv[++a]); ptSpp = atoi(argv[++a]); }
         else if (s == "--views" && a + 1 < argc) views = loadViews(argv[++a]);
         else if (s == "--depth" && a + 1 < argc) depthDir = argv[++a];
         else if (s == "--cam" && a + 10 < argc) { camSet = true; for (int k = 0; k < 10; ++k) cam[k] = (float)atof(argv[++a]); }
@@ -329,7 +356,7 @@ int main(int argc, char** argv) {
     CK(cudaMemcpy(dVerts, verts.data(), verts.size() * 4, cudaMemcpyHostToDevice));
     Timer tm;
     std::vector<Tree> trees;
-    char note[128];
+    char note[384];
 
     // ---- OptiX: fast build (the reference), and fast trace with --fasttrace
     OX(optixInit());
@@ -365,6 +392,7 @@ int main(int argc, char** argv) {
     if (opt.fillSlots) name += "+fill";
     if (opt.sizeBitsPos >= 0) name += "+size";
     if (opt.reinsertIterations > 0) name += "+reinsert";
+    if (opt.spatialSplits) name += "+gsplit";
     // The builder holds its working buffers and a worst-case output reservation (1.2 GB at 12.8M
     // triangles); after timing, its tree is copied out (all offsets are relative) and it is freed.
     std::unique_ptr<ttu::HplocBuilder> hb;
@@ -399,18 +427,39 @@ int main(int argc, char** argv) {
     // full scene, then timed (timeBuild also drops its own first build).
     for (char c : order) {
         if (c == 'P') {
-            hb = std::make_unique<ttu::HplocBuilder>(n, opt);
-            hb->build(dVerts, n);
+            uint32_t nLeaves = n;
+            ttu::HplocRefs refs, *pr = nullptr;
+            char spNote[160] = "";
+            if (ssplitOn) {
+                const auto t0 = std::chrono::steady_clock::now();
+                ssplit::Result r = ssplit::partition(verts.data(), n, sp);
+                const double cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                nLeaves = (uint32_t)r.prim.size();
+                float* dB; uint32_t *dP, *dK;
+                CK(cudaMalloc((void**)&dB, r.boxes.size() * 4)); CK(cudaMalloc((void**)&dP, r.prim.size() * 4)); CK(cudaMalloc((void**)&dK, r.keys.size() * 4));
+                CK(cudaMemcpy(dB, r.boxes.data(), r.boxes.size() * 4, cudaMemcpyHostToDevice));
+                CK(cudaMemcpy(dP, r.prim.data(), r.prim.size() * 4, cudaMemcpyHostToDevice));
+                CK(cudaMemcpy(dK, r.keys.data(), r.keys.size() * 4, cudaMemcpyHostToDevice));
+                refs.boxes = dB; refs.prim = dP; refs.keys = ssplitKeys ? dK : nullptr; refs.triCount = n;
+                pr = &refs;
+                snprintf(spNote, sizeof spNote, ", %u refs (+%.1f%%), %zu spatial / %zu object splits, %zu partitions, CPU %.0f ms",
+                         nLeaves, 100.0 * (nLeaves - n) / n, r.spatialSplits, r.objectSplits, r.partitions, cpuMs);
+                name += ssplitKeys ? "+ssplit" : "+ssplitM";
+            }
+            hb = std::make_unique<ttu::HplocBuilder>(nLeaves, opt);
+            hb->build(dVerts, nLeaves, 0, pr);
             memMark();
-            const float ms = timeBuild(tm, [&] { hb->build(dVerts, n); });
+            const float ms = timeBuild(tm, [&] { hb->build(dVerts, nLeaves, 0, pr); });
             if (hb->overflowed()) { fprintf(stderr, "%s: output buffer too small\n", name.c_str()); return 3; }
-            snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB, %u moves", hb->completCount(), hb->blockCount(),
-                     hb->usedBytes() / 1048576.0, hb->reinsertedCount());
+            if (opt.spatialSplits) snprintf(spNote, sizeof spNote, ", %u refs (+%.1f%%)", hb->leafCount(), 100.0 * (hb->leafCount() - n) / n);
+            snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB, %u moves%s", hb->completCount(), hb->blockCount(),
+                     hb->usedBytes() / 1048576.0, hb->reinsertedCount(), spNote);
             CK(cudaMalloc((void**)&hplocTree, hb->usedBytes()));
             CK(cudaMemcpy((void*)hplocTree, hb->bvh(), hb->usedBytes(), cudaMemcpyDeviceToDevice));
             hplocComplets = hb->completCount();
             hplocBytes = hb->usedBytes();
             hb.reset();
+            dumpTree("hploc", hplocTree, hplocBytes);
             trees.push_back({name, hplocTree, ms, note});
             continue;
         }
@@ -441,6 +490,7 @@ int main(int argc, char** argv) {
         for (CUdeviceptr p : {tmp, gas, dSize}) CK(cudaFree((void*)p));
         snprintf(note, sizeof note, "%.1f MB compacted, %.1f MB built, compaction %.3f ms", csize / 1048576.0,
                  bs.outputSizeInBytes / 1048576.0, compactMs);
+        dumpTree(c == 'B' ? "fast_build" : "fast_trace", cgas, csize);
         trees.push_back({c == 'B' ? "optix_fast_build" : "optix_fast_trace", cgas + rootOff, ms, note, ch, cgas});
     }
 
@@ -488,6 +538,102 @@ int main(int argc, char** argv) {
             t.handle = buf + (ref->handle - ref->base);
         }
         printf("TRACE PATH optix (optixTrace through bench_rt.optixir)\n");
+    }
+    if (ptFrames > 0) {  // ---- the SDK path tracer, unmodified device code, on every BVH
+        std::string cub = argv[2], dir = cub.substr(0, cub.find_last_of("/\\") + 1);
+        std::vector<uint8_t> mats;  // <scene>.mat: per-triangle material -> the material-aware shader
+        if (FILE* fm = fopen((std::string(argv[1]) + ".mat").c_str(), "rb")) { mats.resize(n); fread(mats.data(), 1, n, fm); fclose(fm); }
+        std::ifstream f(dir + (mats.empty() ? "pt_sdk.optixir" : "pt_cornell.optixir"), std::ios::binary);
+        std::string ir((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        OptixPayloadType pt{};
+        pt.numPayloadValues = sizeof(radiancePayloadSemantics) / sizeof(radiancePayloadSemantics[0]);
+        pt.payloadSemantics = radiancePayloadSemantics;
+        OptixModuleCompileOptions mo{}; mo.numPayloadTypes = 1; mo.payloadTypes = &pt;
+        OptixPipelineCompileOptions po{};
+        po.traversableGraphFlags = OPTIX_TRAVERSABLE_GRAPH_FLAG_ALLOW_SINGLE_GAS;
+        po.numAttributeValues = 2; po.pipelineLaunchParamsVariableName = "params";
+        po.usesPrimitiveTypeFlags = OPTIX_PRIMITIVE_TYPE_FLAGS_TRIANGLE;
+        char log[4096]; size_t ls = sizeof log;
+        OptixModule m;
+        if (optixModuleCreate(octx, &mo, &po, ir.data(), ir.size(), log, &ls, &m) != OPTIX_SUCCESS) { fprintf(stderr, "pt module: %s\n", log); return 2; }
+        OptixProgramGroupOptions go{};
+        OptixProgramGroupDesc d[3] = {};
+        d[0].kind = OPTIX_PROGRAM_GROUP_KIND_RAYGEN; d[0].raygen.module = m; d[0].raygen.entryFunctionName = "__raygen__rg";
+        d[1].kind = OPTIX_PROGRAM_GROUP_KIND_MISS; d[1].miss.module = m; d[1].miss.entryFunctionName = "__miss__radiance";
+        d[2].kind = OPTIX_PROGRAM_GROUP_KIND_HITGROUP; d[2].hitgroup.moduleCH = m; d[2].hitgroup.entryFunctionNameCH = "__closesthit__radiance";
+        OptixProgramGroup g[3];
+        ls = sizeof log;
+        if (optixProgramGroupCreate(octx, d, 3, &go, log, &ls, g) != OPTIX_SUCCESS) { fprintf(stderr, "pt groups: %s\n", log); return 2; }
+        OptixPipelineLinkOptions lo{}; lo.maxTraceDepth = 2;
+        OptixPipeline pipe;
+        ls = sizeof log;
+        if (optixPipelineCreate(octx, &po, &lo, g, 3, log, &ls, &pipe) != OPTIX_SUCCESS) { fprintf(stderr, "pt pipeline: %s\n", log); return 2; }
+        OX(optixPipelineSetStackSize(pipe, 0, 0, 16 * 1024, 1));
+        // scene: float4 vertices for the closest-hit normal, one grey diffuse material, sky background
+        std::vector<float> v4(n * 12);
+        for (size_t i = 0; i < (size_t)n * 3; ++i) { v4[4 * i] = verts[3 * i]; v4[4 * i + 1] = verts[3 * i + 1]; v4[4 * i + 2] = verts[3 * i + 2]; v4[4 * i + 3] = mats.empty() ? 1.f : (float)mats[i / 3]; }
+        CUdeviceptr dV4; CK(cudaMalloc((void**)&dV4, v4.size() * 4)); CK(cudaMemcpy((void*)dV4, v4.data(), v4.size() * 4, cudaMemcpyHostToDevice));
+        SbtRec<char> rg; SbtRec<MissData> ms; SbtRec<HitGroupData> hg;
+        OX(optixSbtRecordPackHeader(g[0], &rg)); OX(optixSbtRecordPackHeader(g[1], &ms)); OX(optixSbtRecordPackHeader(g[2], &hg));
+        ms.d.bg_color = make_float4(0.55f, 0.65f, 0.85f, 0);
+        hg.d.emission_color = make_float3(0, 0, 0); hg.d.diffuse_color = make_float3(0.7f, 0.7f, 0.7f); hg.d.vertices = (float4*)dV4;
+        CUdeviceptr dRg, dMs, dHg;
+        CK(cudaMalloc((void**)&dRg, sizeof rg)); CK(cudaMalloc((void**)&dMs, sizeof ms)); CK(cudaMalloc((void**)&dHg, sizeof hg));
+        CK(cudaMemcpy((void*)dRg, &rg, sizeof rg, cudaMemcpyHostToDevice)); CK(cudaMemcpy((void*)dMs, &ms, sizeof ms, cudaMemcpyHostToDevice));
+        CK(cudaMemcpy((void*)dHg, &hg, sizeof hg, cudaMemcpyHostToDevice));
+        OptixShaderBindingTable sbt{};
+        sbt.raygenRecord = dRg; sbt.missRecordBase = dMs; sbt.missRecordStrideInBytes = sizeof ms; sbt.missRecordCount = 1;
+        sbt.hitgroupRecordBase = dHg; sbt.hitgroupRecordStrideInBytes = sizeof hg; sbt.hitgroupRecordCount = 1;
+        // camera: the first --views entry; light: a square above the scene's centre
+        const unsigned W = 1280, H = 720;
+        float lo3[3] = {1e30f, 1e30f, 1e30f}, hi3[3] = {-1e30f, -1e30f, -1e30f};
+        for (size_t i = 0; i < verts.size(); ++i) { lo3[i % 3] = std::min(lo3[i % 3], verts[i]); hi3[i % 3] = std::max(hi3[i % 3], verts[i]); }
+        const float ex = hi3[0] - lo3[0], ez = hi3[2] - lo3[2];
+        Params P{};
+        P.width = W; P.height = H; P.samples_per_launch = ptSpp;
+        const View& vw = views.at(0);
+        const float th = std::tan(0.5f * vw.fov * 3.14159265f / 180.0f);
+        float3 fw = make_float3(vw.f[0], vw.f[1], vw.f[2]), up = make_float3(vw.u[0], vw.u[1], vw.u[2]);
+        float3 rt = normalize(cross(fw, up)); up = cross(rt, fw);
+        P.eye = make_float3(vw.e[0], vw.e[1], vw.e[2]); P.W = fw; P.V = up * th; P.U = rt * (th * W / H);
+        P.light.corner = make_float3(lo3[0] + 0.35f * ex, hi3[1] - 0.001f * (hi3[1] - lo3[1]), lo3[2] + 0.35f * ez);
+        P.light.v1 = make_float3(0, 0, 0.3f * ez); P.light.v2 = make_float3(0.3f * ex, 0, 0);
+        P.light.normal = normalize(cross(P.light.v1, P.light.v2));
+        P.light.emission = make_float3(6, 5.5f, 4.5f);
+        if (!mats.empty()) {  // the SDK's Cornell light
+            P.light.corner = make_float3(343.0f, 548.5f, 227.0f); P.light.v1 = make_float3(0, 0, 105.0f); P.light.v2 = make_float3(-130.0f, 0, 0);
+            P.light.normal = normalize(cross(P.light.v1, P.light.v2)); P.light.emission = make_float3(15.0f, 15.0f, 5.0f);
+            ms.d.bg_color = make_float4(0, 0, 0, 0); CK(cudaMemcpy((void*)dMs, &ms, sizeof ms, cudaMemcpyHostToDevice));
+        }
+        CK(cudaMalloc((void**)&P.accum_buffer, (size_t)W * H * 16)); CK(cudaMalloc((void**)&P.frame_buffer, (size_t)W * H * 4));
+        CUdeviceptr dP; CK(cudaMalloc((void**)&dP, sizeof P));
+        cudaEvent_t e0, e1; CK(cudaEventCreate(&e0)); CK(cudaEventCreate(&e1));
+        std::vector<uchar4> img((size_t)W * H);
+        for (auto& t : trees) {
+            P.handle = t.handle;
+            std::vector<float> ms_;
+            for (int fr = -2; fr < ptFrames; ++fr) {  // two untimed warm-up frames, then accumulate from 0
+                P.subframe_index = fr < 0 ? 0 : fr;
+                CK(cudaMemcpy((void*)dP, &P, sizeof P, cudaMemcpyHostToDevice));
+                CK(cudaEventRecord(e0));
+                OX(optixLaunch(pipe, 0, dP, sizeof P, &sbt, W, H, 1));
+                CK(cudaEventRecord(e1)); CK(cudaEventSynchronize(e1));
+                float x; CK(cudaEventElapsedTime(&x, e0, e1));
+                if (fr >= 0) ms_.push_back(x);
+            }
+            std::sort(ms_.begin(), ms_.end());
+            double avg = 0; for (float x : ms_) avg += x; avg /= ms_.size();
+            printf("PT %s frames %d spp %d avg %.3f median %.3f min %.3f max %.3f Mpaths/s %.1f\n", t.name.c_str(), ptFrames, ptSpp, avg,
+                   ms_[ms_.size() / 2], ms_.front(), ms_.back(), (double)W * H * ptSpp / (avg * 1e3));
+            if (const char* o = getenv("PT_OUT")) {
+                CK(cudaMemcpy(img.data(), P.frame_buffer, img.size() * 4, cudaMemcpyDeviceToHost));
+                FILE* fo = fopen((std::string(o) + "_" + t.name + ".ppm").c_str(), "wb");
+                fprintf(fo, "P6\n%u %u\n255\n", W, H);
+                for (int y = H - 1; y >= 0; --y) for (unsigned x = 0; x < W; ++x) { const uchar4 c = img[(size_t)y * W + x]; fputc(c.x, fo); fputc(c.y, fo); fputc(c.z, fo); }
+                fclose(fo);
+            }
+        }
+        return 0;
     }
 
     // ---- trace: patched TTU kernel
