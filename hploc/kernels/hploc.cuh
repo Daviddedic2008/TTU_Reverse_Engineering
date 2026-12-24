@@ -15,12 +15,12 @@ __device__ __forceinline__ uint64_t delta(const uint32_t* __restrict__ codes, ui
 }
 
 template <bool kSahLeaves, bool kReinsert>
-__global__ void __launch_bounds__(kBlock, 1)
+__global__ void __launch_bounds__(kHplocBlock, 1)  // (at 128 threads, capping registers for 10 / 12 blocks per SM measured 5-13% slower)
 hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
             uint32_t* counters, uint64_t* slots, uint32_t* info, float* cost, ReinsertSetup rs) {
-    __shared__ uint32_t sIdx[kBlock / 32][32], sCnt[kBlock / 32][32];
-    [[maybe_unused]] __shared__ float sCost[kSahLeaves ? kBlock / 32 : 1][32];  // pass: SAH leaves
-    __shared__ float sBox[kBlock / 32][6][32];
+    __shared__ uint32_t sIdx[kHplocBlock / 32][32], sCnt[kHplocBlock / 32][32];
+    [[maybe_unused]] __shared__ float sCost[kSahLeaves ? kHplocBlock / 32 : 1][32];  // pass: SAH leaves
+    __shared__ float sBox[kHplocBlock / 32][6][32];
     const uint32_t n = __ldcg(&counters[cRefs]);
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const uint32_t ltMask = (1u << lane) - 1;
@@ -31,7 +31,6 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
     while (__ballot_sync(kFull, active)) {
         if (active) {  // one step up the implicit LBVH: the second thread to arrive continues
             uint32_t prev;
-            __threadfence();
             if (L == 0 || (R != n - 1 && delta(codes, R) < delta(codes, L - 1))) {
                 prev = atomicExch(&parent[R], L);
                 if (prev != kInvalid) { split = R + 1; R = prev; }
@@ -40,11 +39,13 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
                 if (prev != kInvalid) { split = L; L = prev; }
             }
             if (prev == kInvalid) active = false;
-            __threadfence();
         }
         const uint32_t size = R - L + 1;
         const bool fin = active && size == n;
         uint32_t todo = __ballot_sync(kFull, (active && size > kThreshold) || fin);
+        // Fences only around merges (H-PLOC -1.4% Bistro, -4.3% Power Plant, +1.7% dragon vs a fence on each side of every climb step): the
+        // release is the fence after each merge's writes, the acquire this one, before a merge reads another warp's lists.
+        if (todo) __threadfence();
         while (todo) {  // the whole warp merges each lane's list in turn
             const int src = __ffs(todo) - 1;
             todo &= todo - 1;
@@ -136,7 +137,11 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
                     for (int k = 0; k < 3; ++k) { nd.lo[k] = fminf(lo[k], nlo[k]); nd.hi[k] = fmaxf(hi[k], nhi[k]); }
                     nd.left = idx;
                     nd.right = nIdx;
-                    nodes[id] = nd;
+                    {  // two 16-byte stores: the struct copy compiled to eight 4-byte ones (H-PLOC -3%)
+                        float4* dst = reinterpret_cast<float4*>(nodes + id);
+                        dst[0] = make_float4(nd.lo[0], nd.lo[1], nd.lo[2], nd.hi[0]);
+                        dst[1] = make_float4(nd.hi[1], nd.hi[2], __uint_as_float(idx), __uint_as_float(nIdx));
+                    }
                     cnt[id] = myCnt + nCnt;
                     if constexpr (kSahLeaves) myCost = nodeCost(cost, id, halfArea(nd.lo, nd.hi), myCnt + nCnt, myCost, nCost);
                     if constexpr (kReinsert) recordNode(rs, counters, id, idx, lo, hi, nIdx, nlo, nhi);

@@ -34,6 +34,13 @@ constexpr int kWide = 12;            // children per complet
 constexpr float kTriCost = 0.3f;     // SAH cost of one triangle test (same model as the CPU builder)
 constexpr int kMortonBits = 30;      // 10 per axis; equal codes keep index order (stable sort)
 constexpr int kBlock = 128;
+// H-PLOC runs one warp per block: its warps share nothing, and a block's registers stay held until its
+// slowest warp ends. Measured H-PLOC stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
+// (64 threads: -4.0 / -2.9 / +0.3%; 64 held to 18 blocks per SM: slower).
+constexpr int kHplocBlock = 32;
+// Work slots the collapse can use: each slot chain ends in its own complet with > kMaxLeaf triangles
+// (internal children always have more), so at most n / (kMaxLeaf + 1) chains, plus the root's.
+__host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
 constexpr uint32_t kLeafBit = 0x80000000u;
 constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
 

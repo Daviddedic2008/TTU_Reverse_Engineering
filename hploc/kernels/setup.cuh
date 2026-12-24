@@ -20,11 +20,23 @@ __global__ void initKernel(uint32_t* counters, uint32_t n) {
 
 // The only pass over the vertices: centroid bounds, and each triangle's leaf node and centroid
 // written for the key pass (it then reads 12 bytes a triangle, not 36).
+// kIdx: indexed input (ix: 3 vertex indices per triangle into v, 3 floats per vertex).
+template <bool kIdx>
 __global__ void __launch_bounds__(kBlock) boundsKernel(const float* __restrict__ v, uint32_t n, uint32_t* counters,
-                                                       Node* nodes, float* cen) {
-    __shared__ __align__(16) float sh[9 * kBlock];
-    const float* t = stageTriangles(v, n, sh);
+                                                       Node* nodes, float* cen, const uint32_t* __restrict__ ix) {
+    __shared__ __align__(16) float sh[kIdx ? 1 : 9 * kBlock];
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+    float tl[9];
+    const float* t = tl;
+    if constexpr (kIdx) {
+        if (i < n)
+            for (int k = 0; k < 3; ++k) {
+                const uint32_t j = __ldg(ix + 3 * (size_t)i + k);
+                for (int a = 0; a < 3; ++a) tl[3 * k + a] = __ldg(v + 3 * (size_t)j + a);
+            }
+    } else {
+        t = stageTriangles(v, n, sh);
+    }
     float c[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, C[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX};
     if (i < n) {
         float lo[3], hi[3];
@@ -112,7 +124,7 @@ __global__ void __launch_bounds__(kBlock) keyKernel(const float* __restrict__ ce
     codes[i] = mortonCode<kExtended>(c, counters);
     ids[i] = i;
     parent[i] = kInvalid;
-    slots[i] = kInvalid64;
+    if (i < maxSlots(n)) slots[i] = kInvalid64;  // only the usable slots (setup -6 to -8%)
 }
 
 }  // namespace ttu::hploc

@@ -1,6 +1,6 @@
 // H-PLOC builder vs OptiX fast build: build time, then RT-core trace time of both trees.
 //
-//   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--fill] [--sahleaf] [--extmorton] [--sizebits pos] [--reinsert iters [--rratio r]] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B]
+//   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--qploc] [--subdiv thr levels] [--fill] [--sahleaf] [--overlap w] [--extmorton] [--sizebits pos] [--reinsert iters [--rratio r]] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B]
 //         [--cam ex ey ez tx ty tz ux uy uz fov | --views file [--depth dir]]
 //
 // Scenes: .bin = float32, 9 per triangle; otherwise text, 9 numbers per line. Ray sets: ortho (a
@@ -34,8 +34,10 @@
 #include <sstream>
 #include <string>
 #include <vector>
+#include <unordered_map>
 
 #include "../hploc_builder.hpp"
+#include "../optix_vertex16.cuh"
 #include "ssplit.hpp"
 #include <sutil/vec_math.h>
 #include <optixPathTracer.h>  // OptiX SDK sample (Params, HitGroupData, payload semantics); -I<SDK>/SDK/optixPathTracer
@@ -316,20 +318,38 @@ int main(int argc, char** argv) {
     std::string order = "BTP";
     int flyLaps = 0;
     int ptFrames = 0, ptSpp = 0;  // --pathtrace frames spp: the OptiX SDK's optixPathTracer on each BVH (pt_sdk.optixir)
+    bool hpIndexed = false;  // --indexed: H-PLOC reads the same deduplicated vertices + index buffer as fast build
+    bool qplocMode = false;  // --qploc: the quality preset (HplocOptions::qploc)
     bool useOptix = false;  // --optix (with --flyhot): trace via optixTrace (bench_rt.optixir next to the cubin)
     int bounces = 0;  // --bounces B: primary + B diffuse bounces + shadow rays per hit, per view (or default camera)  // --flyhot laps: each BVH flies the whole --views path on its own, caches hot
     for (int a = 3; a < argc; ++a) {
         const std::string s = argv[a];
         if (s == "--fill") opt.fillSlots = true;
+        else if (s == "--quant") opt.quantAware = true;   // collapse: rate children by their quantized box
+        else if (s == "--fill3") opt.fill3 = true;        // collapse: fill short complets to a multiple of 3
+        else if (s == "--sortleaf") opt.sortLeaf = true;  // leaves: largest triangle first
+        else if (s == "--group3" && a + 1 < argc) opt.group3 = (float)atof(argv[++a]);  // new group of 3 only above this area ratio
         else if (s == "--sahleaf") opt.sahLeaves = true;
+        else if (s == "--overlap" && a + 1 < argc) opt.overlapWeight = (float)atof(argv[++a]);
         else if (s == "--extmorton") opt.extendedMorton = true;
         else if (s == "--sizebits" && a + 1 < argc) opt.sizeBitsPos = atoi(argv[++a]);
+        else if (s == "--sizebits-width") opt.sizeBitsWidth = true;
         else if (s == "--reinsert" && a + 1 < argc) opt.reinsertIterations = atoi(argv[++a]);
         else if (s == "--rratio" && a + 1 < argc) opt.reinsertRatio = (float)atof(argv[++a]);
         else if (s == "--fasttrace") fastTrace = true;
         else if (s == "--ssplit" && a + 2 < argc) { ssplitOn = true; sp.stopSize = atoi(argv[++a]); sp.budget = (float)atof(argv[++a]); }
         else if (s == "--ssplit-nokeys") ssplitKeys = false;
         else if (s == "--gsplit") opt.spatialSplits = true;
+        else if (s == "--presplit" && a + 2 < argc) { opt.presplit = true; opt.presplitK1 = (float)atof(argv[++a]); opt.presplitK2 = (float)atof(argv[++a]); }
+        else if (s == "--indexed") hpIndexed = true;
+        else if (s == "--qploc") {  // the preset's passes, keeping any other flags
+            const ttu::HplocOptions q = ttu::HplocOptions::qploc();
+            opt.subdivide = q.subdivide; opt.subdivThreshold = q.subdivThreshold; opt.subdivMaxLevel = q.subdivMaxLevel;
+            if (opt.overlapWeight == 0.0f) opt.overlapWeight = q.overlapWeight;  // an explicit --overlap before --qploc wins
+            qplocMode = true;
+        }
+        else if (s == "--subdiv" && a + 2 < argc) { opt.subdivide = true; opt.subdivThreshold = (float)atof(argv[++a]); opt.subdivMaxLevel = atoi(argv[++a]); }
+        else if (s == "--split-budget" && a + 1 < argc) opt.splitBudget = (float)atof(argv[++a]);
         else if (s == "--gsplit-stop" && a + 1 < argc) opt.splitStop = atoi(argv[++a]);
         else if (s == "--gsplit-depth" && a + 1 < argc) opt.splitDepth = atoi(argv[++a]);
         else if (s == "--gsplit-alpha" && a + 1 < argc) opt.splitAlpha = (float)atof(argv[++a]);
@@ -363,15 +383,70 @@ int main(int argc, char** argv) {
     OptixDeviceContext octx;
     OptixDeviceContextOptions co{};
     OX(optixDeviceContextCreate(0, &co, &octx));
-    CUdeviceptr dv = (CUdeviceptr)dVerts;
+    // OptiX input layout per builder, the fastest measured on this GPU / driver (sweep_logs/optix_layouts.py,
+    // 6 scenes): fast build = deduplicated vertices + uint3 index buffer (its leaf blocks then share
+    // vertices: ~35% smaller trees, 4-14% faster traces, builds level or faster than the soup);
+    // fast trace = the packed float3 soup (same tree for every layout, fastest build). The inputs
+    // are made once, untimed, as an application would store them, and freed before H-PLOC builds.
+    // BENCH_OPTIX_LAYOUT=12 | 16 | idx forces one layout for both (16 = 16-byte stride, optix_types.h's
+    // recommendation: 3-6% slower builds here).
+    const char* lay = getenv("BENCH_OPTIX_LAYOUT");
+    const std::string layB = lay ? lay : "idx", layT = lay ? lay : "12";
+    for (const std::string& l : {layB, layT})
+        if (l != "12" && l != "16" && l != "idx") { fprintf(stderr, "BENCH_OPTIX_LAYOUT: 12, 16 or idx\n"); return 2; }
+    float4* dV16 = nullptr;
+    float* dVu = nullptr;
+    uint32_t* dIdx = nullptr;
+    uint32_t nUnique = 0;
+    if (layB == "16" || layT == "16") {
+        CK(cudaMalloc((void**)&dV16, (size_t)n * 3 * 16));
+        pad16(dVerts, dV16, (size_t)n * 3);
+        CK(cudaDeviceSynchronize());
+    }
+    if (layB == "idx" || layT == "idx" || hpIndexed) {
+        struct K { uint32_t x, y, z; bool operator==(const K& o) const { return x == o.x && y == o.y && z == o.z; } };
+        struct H { size_t operator()(const K& k) const { return (k.x * 0x9E3779B1u) ^ (k.y * 0x85EBCA77u) ^ (k.z * 0xC2B2AE3Du); } };
+        std::unordered_map<K, uint32_t, H> map;
+        map.reserve((size_t)n * 2);
+        std::vector<float> uv;
+        std::vector<uint32_t> idx((size_t)n * 3);
+        for (size_t v = 0; v < (size_t)n * 3; ++v) {
+            K k;
+            memcpy(&k, &verts[3 * v], 12);
+            auto it = map.try_emplace(k, (uint32_t)(uv.size() / 3));
+            if (it.second) uv.insert(uv.end(), &verts[3 * v], &verts[3 * v] + 3);
+            idx[v] = it.first->second;
+        }
+        nUnique = (uint32_t)(uv.size() / 3);
+        CK(cudaMalloc((void**)&dVu, uv.size() * 4));
+        CK(cudaMalloc((void**)&dIdx, idx.size() * 4));
+        CK(cudaMemcpy(dVu, uv.data(), uv.size() * 4, cudaMemcpyHostToDevice));
+        CK(cudaMemcpy(dIdx, idx.data(), idx.size() * 4, cudaMemcpyHostToDevice));
+    }
+    printf("OPTIX INPUT fast build: %s, fast trace: %s%s\n", layB.c_str(), layT.c_str(),
+           nUnique ? (" (" + std::to_string(nUnique) + " unique vertices)").c_str() : "");
+    auto freeLayout = [&] { for (void* p : {(void*)dV16, (void*)dVu, (void*)dIdx}) if (p) CK(cudaFree(p)); dV16 = nullptr; dVu = nullptr; dIdx = nullptr; };
     unsigned flags = OPTIX_GEOMETRY_FLAG_DISABLE_ANYHIT;
-    OptixBuildInput bi{};
-    bi.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
-    bi.triangleArray.vertexFormat = OPTIX_VERTEX_FORMAT_FLOAT3;
-    bi.triangleArray.numVertices = n * 3;
-    bi.triangleArray.vertexBuffers = &dv;
-    bi.triangleArray.flags = &flags;
-    bi.triangleArray.numSbtRecords = 1;
+    CUdeviceptr dvSoup = (CUdeviceptr)dVerts, dv16 = 0, dvIdx = 0;
+    auto makeInput = [&](const std::string& l) {
+        dv16 = (CUdeviceptr)dV16; dvIdx = (CUdeviceptr)dVu;
+        OptixBuildInput in{};
+        in.type = OPTIX_BUILD_INPUT_TYPE_TRIANGLES;
+        in.triangleArray.vertexFormat = OPTIX_VERTEX_FORMAT_FLOAT3;
+        in.triangleArray.numVertices = l == "idx" ? nUnique : n * 3;
+        in.triangleArray.vertexBuffers = l == "16" ? &dv16 : l == "idx" ? &dvIdx : &dvSoup;
+        in.triangleArray.vertexStrideInBytes = l == "16" ? 16 : 12;
+        if (l == "idx") {
+            in.triangleArray.indexFormat = OPTIX_INDICES_FORMAT_UNSIGNED_INT3;
+            in.triangleArray.indexBuffer = (CUdeviceptr)dIdx;
+            in.triangleArray.numIndexTriplets = n;
+        }
+        in.triangleArray.flags = &flags;
+        in.triangleArray.numSbtRecords = 1;
+        return in;
+    };
+    const OptixBuildInput biB = makeInput(layB), biT = makeInput(layT);
+    auto inputFor = [&](char c) -> const OptixBuildInput& { return c == 'B' ? biB : biT; };
     // OptiX builds use ALLOW_COMPACTION (as an application that compacts would) and the trees are
     // traced compacted; compaction is timed separately. One builder at a time holds its working
     // buffers (allocate, warm up, time, compact, free), so the peak stays low: on a 6 GB GPU, all of
@@ -386,13 +461,24 @@ int main(int argc, char** argv) {
     };
 
     // ---- H-PLOC: built and traced without leaving the GPU
-    std::string name = "hploc";
+    // QPLOC = the qploc() preset exactly; any extra pass flag shows up as +pass
+    std::string name = qplocMode ? "qploc" : "hploc";
+    const ttu::HplocOptions q = ttu::HplocOptions::qploc();
+    const bool presetSub = qplocMode && opt.subdivide == q.subdivide && opt.subdivThreshold == q.subdivThreshold && opt.subdivMaxLevel == q.subdivMaxLevel;
     if (opt.extendedMorton) name += "+extmorton";
     if (opt.sahLeaves) name += "+sahleaf";
     if (opt.fillSlots) name += "+fill";
-    if (opt.sizeBitsPos >= 0) name += "+size";
+    if (opt.quantAware) name += "+quant";
+    if (opt.fill3) name += "+fill3";
+    if (opt.sortLeaf) name += "+sortleaf";
+    if (hpIndexed) name += "+idx";
+    if (opt.group3 > 0.0f) { char b[32]; snprintf(b, sizeof b, "+g3_%g", opt.group3); name += b; }
+    if (opt.overlapWeight > 0.0f && !(qplocMode && opt.overlapWeight == q.overlapWeight)) { char b[32]; snprintf(b, sizeof b, "+ov%g", opt.overlapWeight); name += b; }
+    if (opt.sizeBitsPos >= 0) name += opt.sizeBitsWidth ? "+sizew" : "+size";
     if (opt.reinsertIterations > 0) name += "+reinsert";
     if (opt.spatialSplits) name += "+gsplit";
+    if (opt.presplit) name += "+presplit";
+    if (opt.subdivide && !presetSub) name += "+subdiv";
     // The builder holds its working buffers and a worst-case output reservation (1.2 GB at 12.8M
     // triangles); after timing, its tree is copied out (all offsets are relative) and it is freed.
     std::unique_ptr<ttu::HplocBuilder> hb;
@@ -404,12 +490,14 @@ int main(int argc, char** argv) {
     // setup in CUDA's lazy module loading and in OptiX otherwise lands on whichever builder runs first).
     {
         const uint32_t ns = std::min<uint32_t>(n, 1u << 16);
-        OptixBuildInput bs1 = bi;
-        bs1.triangleArray.numVertices = ns * 3;
+
         for (char c : order) {
-            if (c == 'P') { ttu::HplocBuilder w(ns, opt); w.build(dVerts, ns); CK(cudaDeviceSynchronize()); continue; }
+            if (c == 'P') { ttu::HplocBuilder w(ns, opt); w.build(hpIndexed ? dVu : dVerts, ns, 0, nullptr, hpIndexed ? dIdx : nullptr); CK(cudaDeviceSynchronize()); continue; }
             if (c == 'T' && !fastTrace) continue;
             OptixAccelBuildOptions ao = optixOpts(c);
+            OptixBuildInput bs1 = inputFor(c);  // a slice: the first ns triangles
+            if (bs1.triangleArray.indexBuffer) bs1.triangleArray.numIndexTriplets = ns;
+            else bs1.triangleArray.numVertices = ns * 3;
             OptixAccelBufferSizes bs{};
             OX(optixAccelComputeMemoryUsage(octx, &ao, &bs1, 1, &bs));
             CUdeviceptr tmp, gas;
@@ -427,6 +515,8 @@ int main(int argc, char** argv) {
     // full scene, then timed (timeBuild also drops its own first build).
     for (char c : order) {
         if (c == 'P') {
+            // no OptiX build after this one: free the 16-byte copy before H-PLOC's own peak
+            if (!hpIndexed && order.find_first_of("BT", order.find('P')) == std::string::npos) freeLayout();
             uint32_t nLeaves = n;
             ttu::HplocRefs refs, *pr = nullptr;
             char spNote[160] = "";
@@ -447,11 +537,13 @@ int main(int argc, char** argv) {
                 name += ssplitKeys ? "+ssplit" : "+ssplitM";
             }
             hb = std::make_unique<ttu::HplocBuilder>(nLeaves, opt);
-            hb->build(dVerts, nLeaves, 0, pr);
+            const float* hv = hpIndexed ? dVu : dVerts;
+            const uint32_t* hix = hpIndexed ? dIdx : nullptr;
+            hb->build(hv, nLeaves, 0, pr, hix);
             memMark();
-            const float ms = timeBuild(tm, [&] { hb->build(dVerts, nLeaves, 0, pr); });
+            const float ms = timeBuild(tm, [&] { hb->build(hv, nLeaves, 0, pr, hix); });
             if (hb->overflowed()) { fprintf(stderr, "%s: output buffer too small\n", name.c_str()); return 3; }
-            if (opt.spatialSplits) snprintf(spNote, sizeof spNote, ", %u refs (+%.1f%%)", hb->leafCount(), 100.0 * (hb->leafCount() - n) / n);
+            if (opt.spatialSplits || opt.presplit || opt.subdivide) snprintf(spNote, sizeof spNote, ", %u refs (+%.1f%%)", hb->leafCount(), 100.0 * (hb->leafCount() - n) / n);
             snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB, %u moves%s", hb->completCount(), hb->blockCount(),
                      hb->usedBytes() / 1048576.0, hb->reinsertedCount(), spNote);
             CK(cudaMalloc((void**)&hplocTree, hb->usedBytes()));
@@ -466,6 +558,7 @@ int main(int argc, char** argv) {
         if (c == 'T' && !fastTrace) continue;
         OptixAccelBuildOptions ao = optixOpts(c);
         OptixAccelBufferSizes bs{};
+        const OptixBuildInput& bi = inputFor(c);
         OX(optixAccelComputeMemoryUsage(octx, &ao, &bi, 1, &bs));
         CUdeviceptr tmp, gas, dSize, cgas;
         OptixTraversableHandle h, ch;
@@ -475,9 +568,14 @@ int main(int argc, char** argv) {
         auto build = [&](const OptixAccelEmitDesc* em) {
             OX(optixAccelBuild(octx, 0, &ao, &bi, 1, tmp, bs.tempSizeInBytes, gas, bs.outputSizeInBytes, &h, em, em ? 1 : 0));
         };
+        // (test switch BENCH_OPTIX_NOCOMPACT: the timed builds without ALLOW_COMPACTION; the traced tree
+        // is still built with it and compacted)
+        const unsigned cflags = ao.buildFlags;
+        if (getenv("BENCH_OPTIX_NOCOMPACT")) ao.buildFlags &= ~(unsigned)OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
         build(nullptr);
         memMark();
         const float ms = timeBuild(tm, [&] { build(nullptr); });
+        ao.buildFlags = cflags;
         OptixAccelEmitDesc em{dSize, OPTIX_PROPERTY_TYPE_COMPACTED_SIZE};
         build(&em);
         uint64_t csize = 0;
@@ -493,6 +591,7 @@ int main(int argc, char** argv) {
         dumpTree(c == 'B' ? "fast_build" : "fast_trace", cgas, csize);
         trees.push_back({c == 'B' ? "optix_fast_build" : "optix_fast_trace", cgas + rootOff, ms, note, ch, cgas});
     }
+    freeLayout();
 
     // trees[] in B, T, P order (B is the reference); the trace rotation starts in --order.
     auto rank = [&](const Tree& t) { return t.name == "optix_fast_build" ? 0 : t.name == "optix_fast_trace" ? 1 : 2; };

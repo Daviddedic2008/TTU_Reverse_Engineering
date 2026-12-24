@@ -14,6 +14,8 @@ Papers/
 # large scenes (over GitHub's 100 MB limit; regenerate from the OBJ downloads)
 hploc/scenes/powerplant.bin
 hploc/scenes/bistro.bin
+hploc/scenes/*.bin
+hploc/scenes/*.raw
 
 # build leftovers
 *.exe
@@ -26,6 +28,8 @@ hploc/scenes/bistro.bin
 scenes/*.bin
 scenes/*.mat
 reports/pathtrace_img/
+reports/img/
+reports/runs/
 
 # meshes downloaded by the scene generators
 scenes/downloads/
@@ -35,3 +39,6 @@ optix_dump/dump/
 optix_dump/text/
 optix_dump/text2/
 optix_dump/*.sass
+
+# benchmark sweep logs
+hploc/sweep_logs/
