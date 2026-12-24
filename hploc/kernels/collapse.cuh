@@ -1,7 +1,6 @@
 #pragma once
 // Stage 4, collapse + encode: the binary BVH becomes complets and triangle blocks, in one kernel.
 #include "common.cuh"
-#include "../passes/sah_leaves.cuh"
 
 namespace ttu::hploc {
 
@@ -18,7 +17,6 @@ namespace ttu::hploc {
 // (bvh/blas.cpp); each closed block is assembled in shared memory, then one atomic claims the
 // complet's run of blocks and the group copies them out with coalesced stores.
 constexpr int kGroup = 16;
-constexpr uint32_t kCQuant = 1, kCFill3 = 2, kCSortLeaf = 4;  // collapse flags (HplocOptions quantAware, fill3, sortLeaf)
 constexpr int kGroupsPerBlock = kBlock / kGroup;
 constexpr int kStage = 8;  // blocks per complet staged in shared memory (typical: 2)
 constexpr int kSlots = (kMaxStream + kGroup - 1) / kGroup;  // stream positions per lane
@@ -156,21 +154,14 @@ __device__ __forceinline__ void widths(const uint32_t d[3], uint32_t pd, uint32_
 // ever filled by an item whose own ticket is lower, so the lowest waiting ticket always gets its
 // item: no deadlock, whatever the residency. A group that finds no item and sees every leaf
 // reference placed knows none can arrive and stops.
-constexpr uint32_t kSubPiece = 0x80000000u;  // refPrim flag: a subdivision piece, vertices in sv
-
-template <bool kFill, bool kSahLeaves, bool kIdx = false>  // kIdx: indexed input (vix: 3 vertex indices per triangle)
+template <bool kIdx>  // kIdx: indexed input (vix: 3 vertex indices per triangle)
 // 7 blocks per SM (<= 72 registers, a small spill): more warps hide the scattered vertex and node loads;
 // measured collapse -9% Bistro, -14% Power Plant, -13% dragon against the uncapped 91 registers (5 blocks).
 __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restrict__ nodes, const uint32_t* __restrict__ cnt,
                                                      uint64_t* slots, uint32_t* info,
                                                      const float* __restrict__ v, uint32_t cls, uint32_t* counters,
-                                                     uint32_t* out, uint32_t capUnits, const float* __restrict__ cost,
-                                                     const uint32_t* __restrict__ refPrim,   // refPrim: leaf -> triangle (split pieces), or null
-                                                     const float* __restrict__ sv,     // subdivision: piece vertices at the leaf index, ID in refPrim
-                                                     const uint32_t* __restrict__ sdMask, uint32_t nTri,  //   bit i: leaf i < nTri is a piece; leaves >= nTri all are
+                                                     uint32_t* out, uint32_t capUnits, uint32_t n,
                                                      float ovW,    // > 0: open by area + ovW x overlap with the other children
-                                                     uint32_t cflags,    // kCQuant | kCFill3 | kCSortLeaf
-                                                     float g3,   // > 0: open a 4th / 7th / 10th child only if its area > g3 x the complet's
                                                      const uint32_t* __restrict__ vix) {  // kIdx: 3 vertex indices per triangle into v
     __shared__ uint32_t sPrim[kGroupsPerBlock][kMaxStream];
     __shared__ uint32_t sW[kGroupsPerBlock][32];
@@ -178,7 +169,6 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
     const uint32_t lane = threadIdx.x & 31, gl = lane & 15, grp = threadIdx.x >> 4;
     uint32_t* P = sPrim[grp];
     uint32_t* SW = sW[grp];
-    const uint32_t n = __ldcg(&counters[cRefs]);
     volatile uint64_t* vslots = slots;
     volatile uint32_t* vdone = counters + cPrimsDone;
 
@@ -224,58 +214,26 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         // ---- the complet's children: lane s < numKids holds child s (| kLeafBit for a leaf)
         uint32_t kid = 0, numKids = 0;
         {  // greedy: open the largest-area internal child until there are 12
-            // Children over kMaxLeaf triangles can be opened; pass SAH leaves adds small subtrees
-            // whose split is cheaper. Pass fill slots (as HIPRT's collapse): once a group has
-            // nothing left to open, it spends its free slots opening leaf subtrees, largest first.
-            float ar = -1.0f;  // area if the child can be opened in this pass, else -1
-            [[maybe_unused]] bool pass2 = false;
-            [[maybe_unused]] uint32_t cap2 = kWide;  // pass 2 stops here (fill: 12; fill3: next multiple of 3)
-            // Quantization-aware: rate children by the 8-bit box the RT core sees (on the complet's grid).
-            const bool useQ = (cflags & kCQuant) && active;
-            float qo[3] = {0, 0, 0}, qs[3] = {0, 0, 0}, qi[3] = {0, 0, 0};
-            if (useQ) {
-                const Node& sf = nodes[bin];
-                for (int a = 0; a < 3; ++a) {
-                    const uint8_t e = chooseExponentD(sf.lo[a], sf.hi[a]);
-                    qo[a] = sf.lo[a];
-                    qs[a] = e ? ldexpf(1.0f, e - 135) : 0.0f;
-                    qi[a] = e ? ldexpf(1.0f, 135 - e) : 0.0f;
-                }
-            }
-            auto qbox = [&](const Node& nb, float* lo, float* hi) {
-                for (int a = 0; a < 3; ++a) {
-                    lo[a] = nb.lo[a]; hi[a] = nb.hi[a];
-                    if (useQ && qs[a] > 0.0f) {
-                        lo[a] = qo[a] + qs[a] * fmaxf(floorf((nb.lo[a] - qo[a]) * qi[a]), 0.0f);
-                        hi[a] = qo[a] + qs[a] * fminf(ceilf((nb.hi[a] - qo[a]) * qi[a]), 256.0f);
-                    }
-                }
-            };
+            // Children over kMaxLeaf triangles can be opened.
+            float ar = -1.0f;  // area if the child can be opened, else -1
             const bool useOv = ovW > 0.0f;  // uniform: the overlap term's box loads and shuffles only when on
             float bl[3] = {0, 0, 0}, bh[3] = {-1, -1, -1};  // this lane's child box (overlap term)
             auto setKid = [&](uint32_t x) {
                 kid = x;
                 ar = -1.0f;
-                if (useOv) qbox(nodes[x], bl, bh);
-                bool open = x >= n && cnt[x] > kMaxLeaf;
-                if constexpr (kFill || kSahLeaves)
-                    open = open || (x >= n && (pass2 ? cnt[x] > 1 : kSahLeaves && prefersSplit(cost, x)));
-                if (open) {
-                    float lo[3], hi[3];
-                    qbox(nodes[x], lo, hi);
-                    ar = halfArea(lo, hi);
-                } else {
-                    kid |= kLeafBit;
-                }
+                const Node& nd = nodes[x];
+                if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
+                if (x >= n && cnt[x] > kMaxLeaf) ar = halfArea(nd.lo, nd.hi);
+                else kid |= kLeafBit;
             };
             const uint2 lr0 = active ? childrenOf(nodes, bin) : make_uint2(0, 0);
             if (active && gl < 2) setKid(gl ? lr0.y : lr0.x);
             numKids = active ? 2 : 0;
-            for (int it = 2; it < (kFill ? 2 * kWide : kWide); ++it) {  // fill: + one pass switch per group
+            for (int it = 2; it < kWide; ++it) {
                 float m = ar;
                 if (useOv) {  // score = area + w x sum over the other children of the overlap box's half area
                     float ov = 0.0f;
-                    for (int j = 0; j < min(it, kWide); ++j) {  // numKids <= it: lanes past it hold no child (collapse -3%)
+                    for (int j = 0; j < it; ++j) {  // numKids <= it: lanes past it hold no child (collapse -3%)
                         float ol[3], oh[3];
                         for (int a = 0; a < 3; ++a) { ol[a] = __shfl_sync(kFull, bl[a], j, kGroup); oh[a] = __shfl_sync(kFull, bh[a], j, kGroup); }
                         if (j == (int)gl || j >= (int)numKids) continue;
@@ -292,27 +250,9 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                     const uint32_t ow = __shfl_xor_sync(kFull, who, o, kGroup);
                     if (om > m || (om == m && ow < who)) { m = om; who = ow; }
                 }
-                bool go = active && m >= 0.0f;
-                if (g3 > 0.0f) {  // uniform: every lane reaches the shuffle (numKids differs between the two groups)
-                    const float wa = __shfl_sync(kFull, ar, who, kGroup);
-                    if (go && !pass2 && numKids % 3 == 0)  // the next child starts a new group of 3 in the RT core
-                        go = wa > g3 * halfArea(nodes[bin].lo, nodes[bin].hi);
-                }
-                if constexpr (kFill) {  // go and the switch are uniform per group; every lane must
-                    go = go && numKids < (pass2 ? cap2 : (uint32_t)kWide);  // reach the group shuffles below
-                    const uint32_t c2 = (cflags & kCFill3) ? min((numKids + 2) / 3 * 3, (uint32_t)kWide) : (uint32_t)kWide;
-                    const bool toPass2 = active && !pass2 && !go && numKids < c2;
-                    if (!__any_sync(kFull, go || toPass2)) break;
-                    if (toPass2) {  // re-rate this group's children (all leaves now) for pass 2
-                        pass2 = true;
-                        cap2 = c2;
-                        if (gl < numKids) setKid(kid & ~kLeafBit);
-                    }
-                } else {
-                    if (!__any_sync(kFull, go)) break;
-                }
-                [[maybe_unused]] uint32_t left = 0;
-                uint32_t right = 0;
+                const bool go = active && m >= 0.0f;
+                if (!__any_sync(kFull, go)) break;
+                uint32_t left = 0, right = 0;
                 if (go && gl == who) {
                     const uint2 lr = childrenOf(nodes, kid);
                     right = lr.y;
@@ -323,9 +263,6 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 if (go && (gl == who || gl == numKids)) setKid(gl == who ? left : right);
                 if (go) ++numKids;
             }
-            // Openable small subtrees left over (fill, SAH leaves) are leaves, not complets.
-            if constexpr (kFill || kSahLeaves)
-                if (active && gl < numKids && kid < kLeafBit && kid >= n && cnt[kid] <= kMaxLeaf) kid |= kLeafBit;
         }
 
         // ---- hand the internal children on: complet indices, parent info, work slots
@@ -386,29 +323,6 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 st[1] = lr.y; st[0] = lr.x; sp += 2;  // push right, then left
             }
         }
-        if (cflags & kCSortLeaf) {  // largest triangle box first: the RT core tests a leaf in storage order
-            float ka[kMaxLeaf];
-#pragma unroll
-            for (int k = 0; k < (int)kMaxLeaf; ++k) ka[k] = pc > (uint32_t)k ? halfArea(nodes[p[k]].lo, nodes[p[k]].hi) : -1.0f;
-#pragma unroll
-            for (int i = 0; i + 1 < (int)kMaxLeaf; ++i)
-#pragma unroll
-                for (int k = 0; k + 1 < (int)kMaxLeaf - i; ++k)
-                    if (ka[k] < ka[k + 1]) {
-                        const float t = ka[k]; ka[k] = ka[k + 1]; ka[k + 1] = t;
-                        const uint32_t u = p[k]; p[k] = p[k + 1]; p[k + 1] = u;
-                    }
-        }
-        // stream entry: the triangle ID, or under subdivision a piece's leaf index | kSubPiece
-        // (vertices in sv at the leaf index, ID in refPrim)
-        auto streamEntry = [&](uint32_t leaf) -> uint32_t {
-            if (sv) return leaf >= nTri || (__ldg(sdMask + (leaf >> 5)) >> (leaf & 31) & 1) ? leaf | kSubPiece : leaf;
-            return refPrim ? __ldg(refPrim + leaf) : leaf;
-        };
-        auto triSrc = [&](uint32_t e) -> const float* {
-            return e & kSubPiece ? sv + 9 * (size_t)(e & ~kSubPiece) : v + 9 * (size_t)e;
-        };
-        auto primOf = [&](uint32_t e) -> uint32_t { return e & kSubPiece ? __ldg(refPrim + (e & ~kSubPiece)) & ~kSubPiece : e; };
         uint32_t incl = pc;
         for (int o = 1; o < kGroup; o <<= 1) {
             const uint32_t y = __shfl_up_sync(kFull, incl, o, kGroup);
@@ -417,19 +331,19 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         const uint32_t off = incl - pc;            // my leaf's first stream position
         const uint32_t T = gShfl(incl, kGroup - 1);  // triangles in the stream
 #pragma unroll
-        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = streamEntry(p[k]);
+        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k];
         __syncwarp();
         for (int s = 0; s < kSlots; ++s) {  // warm L1 with my triangles; the packing loop loads them
             const uint32_t t = gl + kGroup * s;
             if (t < T) {
                 const uint32_t e = P[t];
-                if (kIdx && !(e & kSubPiece)) {  // load the indices now (L1 for the packing), prefetch their vertices
+                if constexpr (kIdx) {  // load the indices now (L1 for the packing), prefetch their vertices
                     for (int c = 0; c < 3; ++c) {
                         const float* src = v + 3 * (size_t)__ldg(vix + 3 * (size_t)e + c);
                         asm volatile("prefetch.global.L1 [%0];" ::"l"(src));
                     }
                 } else {
-                    const float* src = triSrc(e);
+                    const float* src = v + 9 * (size_t)e;
                     asm volatile("prefetch.global.L1 [%0];" ::"l"(src));
                     asm volatile("prefetch.global.L1 [%0];" ::"l"(src + 8));
                 }
@@ -442,16 +356,16 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         // measured 13% / 40% slower builds than this.
         auto streamTri = [&](uint32_t t, bool live, uint32_t q[9]) -> uint32_t {
             const uint32_t e = live ? P[t] : 0u;
-            if (kIdx && !(e & kSubPiece)) {
+            if constexpr (kIdx) {
                 for (int c = 0; c < 3; ++c) {
                     const float* src = v + 3 * (size_t)(live ? __ldg(vix + 3 * (size_t)e + c) : 0u);
                     for (int a = 0; a < 3; ++a) q[3 * c + a] = live ? __float_as_uint(__ldg(src + a)) : 0u;
                 }
             } else {
-                const float* src = triSrc(e);
+                const float* src = v + 9 * (size_t)e;
                 for (int k = 0; k < 9; ++k) q[k] = live ? __float_as_uint(__ldg(src + k)) : 0u;
             }
-            return live ? primOf(e) : 0u;  // the ID stored in the block
+            return e;
         };
         const uint32_t Tmax = max(T, __shfl_xor_sync(kFull, T, 16));
 
@@ -479,7 +393,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                         const uint32_t entry = (ti[s] & 15) << kTriI0Shift | ((ti[s] >> 4) & 15) << kTriI1Shift |
                                                ((ti[s] >> 8) & 15) << kTriI2Shift;
                         orBitsShared(buf, 96 + kPayloadTriTop - kTriEntryBits * tb, kTriEntryBits, entry);
-                        orBitsShared(buf, 96 + primTop - tb * w, w, primOf(P[pos]));
+                        orBitsShared(buf, 96 + primTop - tb * w, w, P[pos]);
                     }
                 }
             }

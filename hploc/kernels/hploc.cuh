@@ -1,8 +1,6 @@
 #pragma once
 // Stage 3, H-PLOC (Benthin, Meister et al., HPG 2024): the binary BVH in one kernel.
 #include "common.cuh"
-#include "../passes/reinsert_setup.cuh"
-#include "../passes/sah_leaves.cuh"
 
 namespace ttu::hploc {
 
@@ -14,14 +12,11 @@ __device__ __forceinline__ uint64_t delta(const uint32_t* __restrict__ codes, ui
     return ((uint64_t)(codes[i] ^ codes[i + 1]) << 32) | (i ^ (i + 1));
 }
 
-template <bool kSahLeaves, bool kReinsert>
 __global__ void __launch_bounds__(kHplocBlock, 1)  // (at 128 threads, capping registers for 10 / 12 blocks per SM measured 5-13% slower)
 hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
-            uint32_t* counters, uint64_t* slots, uint32_t* info, float* cost, ReinsertSetup rs) {
+            uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t n) {
     __shared__ uint32_t sIdx[kHplocBlock / 32][32], sCnt[kHplocBlock / 32][32];
-    [[maybe_unused]] __shared__ float sCost[kSahLeaves ? kHplocBlock / 32 : 1][32];  // pass: SAH leaves
     __shared__ float sBox[kHplocBlock / 32][6][32];
-    const uint32_t n = __ldcg(&counters[cRefs]);
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const uint32_t ltMask = (1u << lane) - 1;
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -58,27 +53,23 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
             else if (lane < nL + nR) idx = __ldcg(&clusters[mS + lane - nL]);
             float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
             uint32_t myCnt = 0;
-            [[maybe_unused]] float myCost = 0.0f;  // pass: SAH leaves, the subtree's cost
             if (idx != kInvalid) {  // L1-bypassing loads: other warps wrote these nodes
                 const float4 a = __ldcg(reinterpret_cast<const float4*>(nodes + idx));
                 const float4 b = __ldcg(reinterpret_cast<const float4*>(nodes + idx) + 1);
                 lo[0] = a.x; lo[1] = a.y; lo[2] = a.z; hi[0] = a.w; hi[1] = b.x; hi[2] = b.y;
                 myCnt = idx < n ? 1 : __ldcg(&cnt[idx]);
-                if constexpr (kSahLeaves) myCost = idx < n ? triangleCost(lo, hi) : fabsf(__ldcg(&cost[idx]));
             }
             auto compact = [&](bool keep) -> uint32_t {
                 const uint32_t b = __ballot_sync(kFull, keep);
                 if (keep) {
                     const uint32_t r = __popc(b & ltMask);
                     sIdx[warp][r] = idx; sCnt[warp][r] = myCnt;
-                    if constexpr (kSahLeaves) sCost[warp][r] = myCost;
                     for (int k = 0; k < 3; ++k) { sBox[warp][k][r] = lo[k]; sBox[warp][3 + k][r] = hi[k]; }
                 }
                 __syncwarp();
                 const uint32_t m = __popc(b);
                 if (lane < m) {
                     idx = sIdx[warp][lane]; myCnt = sCnt[warp][lane];
-                    if constexpr (kSahLeaves) myCost = sCost[warp][lane];
                     for (int k = 0; k < 3; ++k) { lo[k] = sBox[warp][k][lane]; hi[k] = sBox[warp][3 + k][lane]; }
                 } else {
                     idx = kInvalid;
@@ -125,8 +116,6 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
                 float nlo[3], nhi[3];
                 for (int k = 0; k < 3; ++k) { nlo[k] = __shfl_sync(kFull, lo[k], nn); nhi[k] = __shfl_sync(kFull, hi[k], nn); }
                 const uint32_t nIdx = __shfl_sync(kFull, idx, nn), nCnt = __shfl_sync(kFull, myCnt, nn);
-                [[maybe_unused]] float nCost = 0.0f;
-                if constexpr (kSahLeaves) nCost = __shfl_sync(kFull, myCost, nn);
                 const uint32_t cm = __ballot_sync(kFull, create);
                 uint32_t base = 0;
                 if (lane == 0) base = atomicAdd(&counters[cNodes], __popc(cm));  // one atomic per wave
@@ -143,8 +132,6 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
                         dst[1] = make_float4(nd.hi[1], nd.hi[2], __uint_as_float(idx), __uint_as_float(nIdx));
                     }
                     cnt[id] = myCnt + nCnt;
-                    if constexpr (kSahLeaves) myCost = nodeCost(cost, id, halfArea(nd.lo, nd.hi), myCnt + nCnt, myCost, nCost);
-                    if constexpr (kReinsert) recordNode(rs, counters, id, idx, lo, hi, nIdx, nlo, nhi);
                     idx = id; myCnt += nCnt;
                     for (int k = 0; k < 3; ++k) { lo[k] = nd.lo[k]; hi[k] = nd.hi[k]; }
                 }
@@ -157,7 +144,6 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
             if (mFin && lane == 0) {  // the root: first work slot, complet 0
                 info[0] = kInvalid;
                 slots[0] = (uint64_t)idx << 32;
-                if constexpr (kReinsert) rs.par[idx] = kInvalid;
             }
             __threadfence();
         }

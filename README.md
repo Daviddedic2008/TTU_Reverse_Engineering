@@ -55,7 +55,6 @@ the **H-PLOC builder** (GPU, `hploc/`) and **PLOC-CPU** (`bvh/ploc_build.cpp`). 
 hploc/
   hploc_builder.hpp / .cu   GPU build straight into the RT-core format (class HplocBuilder): host side
   kernels/                  the core pipeline: common, setup, hploc, collapse (.cuh)
-  passes/                   optional passes: extended_morton, sah_leaves (fill slots lives in collapse)
   bench/bench.cu            H-PLOC vs OptiX fast build: build + trace times
   views/                    Power Plant camera suites (--views) and their table scripts
   ttu_trace.cubin           EOSS-patched trace kernel (ttu_bvh_trace) used by bench
@@ -89,7 +88,7 @@ set BVH=ploc_build.cpp morton.cpp presplit.cpp collapse.cpp
 
 cd hploc
 nvcc -O3 -std=c++17 -arch=sm_89 -I%OPTIX% bench\bench.cu hploc_builder.cu -o bench.exe -lcuda -ladvapi32
-bench.exe scene.bin ttu_trace.cubin [rays] [--fill] [--sahleaf] [--extmorton] [--fasttrace] [--views views\powerplant_sweep.txt]
+bench.exe scene.bin ttu_trace.cubin [rays] [--qploc | --fploc] [--indexed] [--fasttrace] [--views views\powerplant_sweep.txt]
 
 cd ..\bvh
 nvcc -O2 -std=c++17 test_bvh.cpp %BVH% bvh_check.cpp -o test_bvh.exe
@@ -125,14 +124,17 @@ Core pipeline (all on `stream`, `hploc_builder.cu: build()`):
    in registers, blocks assembled in shared memory, coalesced stores). Complets and blocks
    share one allocator: the output is one compact run.
 
-Optional passes (`HplocOptions`). Each is a template switch of the kernels it touches, so with
-all of them off the kernels compile to the same SASS as before the passes existed:
+QPLOC (`HplocOptions::qploc()`): the collapse picks the child to open by area plus its box's overlap
+with the other children (`overlapWeight` 1), not by area alone.
 
-| Option | Pass | What it does |
-|---|---|---|
-| `extendedMorton` | `passes/extended_morton.cuh` | HIPRT's extended Morton code: leading bits on the longer scene axes |
-| `sahLeaves` | `passes/sah_leaves.cuh` | H-PLOC costs each node; subtrees of <= `kMaxLeaf` stay leaves only where the SAH prefers it (PLOC's rule) |
-| `fillSlots` | `collapse.cuh` | once nothing is left to open, free complet slots open leaf subtrees, largest first (HIPRT's collapse) |
+FPLOC (`HplocOptions::fploc()`, `--fploc`): packs the triangle blocks from the Morton order first, then builds the
+tree over blocks. Each block holds up to 4 runs of triangles with their own boxes. Against QPLOC (9 scenes, geomean):
+build -22%, tree +15%, primary / bounce / shadow rays +8 / +5 / +6%. Against OptiX fast build: build -40%, tree -13%,
+primary / bounce / shadow rays -1 / +5 / +4%. For trees rebuilt every frame; flat triangle lists only, and `build()`
+waits once on the GPU for the block count.
+
+Passes that measured no worthwhile gain (spatial splits, pre-split, subdivision, reinsertion, size bits,
+extended Morton, SAH leaves, fill slots) were removed; they are in git history at `8c7d91d`.
 
 **Leaf size** (`kMaxLeaf`, `kernels/common.cuh`; compile time, `-DHPLOC_MAX_LEAF=n`, 1..12):
 the most triangles in one wide-tree leaf, and the main quality / build-time trade-off. Default
@@ -249,3 +251,6 @@ encoder and format structs do not depend on it.
 
 `hploc/bench` traces through the EOSS-patched kernel in `hploc/ttu_trace.cubin` instead, with no
 OptiX pipeline in the way; OptiX is used there only to build the reference BVHs.
+The bench loads its twin `ttu_trace_status.cubin`, which returns result slot 0x380 instead of u, v:
+non-zero means the RT core stopped early (seen when another program uses the GPU), and those rays
+are traced again before hits are compared. `BENCH_NORETRY=1` turns that off.

@@ -31,7 +31,6 @@ constexpr int kRadius = 8;           // nearest-neighbour search radius (paper 4
 constexpr uint32_t kMaxLeaf = HPLOC_MAX_LEAF;
 static_assert(kMaxLeaf >= 1 && kMaxLeaf <= 12, "a leaf must fit one child record (see above)");
 constexpr int kWide = 12;            // children per complet
-constexpr float kTriCost = 0.3f;     // SAH cost of one triangle test (same model as the CPU builder)
 constexpr int kMortonBits = 30;      // 10 per axis; equal codes keep index order (stable sort)
 constexpr int kBlock = 128;
 // H-PLOC runs one warp per block: its warps share nothing, and a block's registers stay held until its
@@ -44,9 +43,9 @@ __host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLe
 constexpr uint32_t kLeafBit = 0x80000000u;
 constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
 
-// Counter slots in counters_. cRefs: leaves (= n, read by the kernels); cAlloc: 128-byte units handed out (complets
+// Counter slots in counters_. cAlloc: 128-byte units handed out (complets
 // and blocks, root complet = unit 0).
-enum { cBounds = 0, cNodes = 6, cRefs, cAlloc, cSlots, cPrimsDone, cTicket, cBlocks, cOverflow, cReinserted, cCand, cDirty, cCount };
+enum { cBounds = 0, cNodes = 6, cAlloc, cSlots, cPrimsDone, cTicket, cBlocks, cOverflow, cStage, cCount };
 
 // Binary node, 32 bytes. Leaves are nodes 0..n-1 (node index = left = triangle ID, right =
 // kInvalid); internal nodes are n.. in creation order.

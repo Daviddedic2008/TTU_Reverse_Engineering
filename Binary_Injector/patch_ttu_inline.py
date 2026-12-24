@@ -15,7 +15,7 @@ import struct
 import sys
 from pathlib import Path
 
-from patch_and_run_ttu_bvh import (Encoder, ISASpec, BinaryPatcher, PatchPolicy, get_sass_dump,
+from patch_and_run_ttu_bvh import (Encoder, ISASpec, BinaryPatcher, PatchPolicy, find_anchor_stores, get_sass_dump,
                                    parse_nvinfo_records, parse_sass_instructions, read_control,
                                    scan_images, write_control, _parse_reg, _update_regcount)
 
@@ -44,7 +44,7 @@ def patch(in_cubin: Path, out_cubin: Path, sm: str = "89") -> dict:
     _update_regcount(patcher.data, sec_name, target)
 
     instrs = parse_sass_instructions(get_sass_dump(str(in_cubin)))
-    ins_regs, out_regs, membar, dead = {}, {}, [], []
+    ins_regs, out_regs, membar, dead = {}, {}, [], find_anchor_stores(instrs)
     for ins in instrs:
         t = ins.text
         for k in range(1, 13):
@@ -58,8 +58,6 @@ def patch(in_cubin: Path, out_cubin: Path, sm: str = "89") -> dict:
                 out_regs[k] = (_parse_reg(t.replace(",", " ").split()[1]), ins.offset)
         if "MEMBAR.SC.CTA" in t:
             membar.append(ins.offset)
-        if "0xdeadbeef" in t.lower():
-            dead.append(ins.offset)
     if len(ins_regs) not in (10, 12) or len(out_regs) != 4:
         raise RuntimeError(f"marker mismatch: {len(ins_regs)}/10 or 12 inputs, {len(out_regs)}/4 outputs")
 

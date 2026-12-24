@@ -1,6 +1,6 @@
 // H-PLOC builder vs OptiX fast build: build time, then RT-core trace time of both trees.
 //
-//   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--qploc] [--subdiv thr levels] [--fill] [--sahleaf] [--overlap w] [--extmorton] [--sizebits pos] [--reinsert iters [--rratio r]] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B]
+//   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--qploc | --fploc] [--indexed] [--overlap w] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B]
 //         [--cam ex ey ez tx ty tz ux uy uz fov | --views file [--depth dir]]
 //
 // Scenes: .bin = float32, 9 per triangle; otherwise text, 9 numbers per line. Ray sets: ortho (a
@@ -38,7 +38,6 @@
 
 #include "../hploc_builder.hpp"
 #include "../optix_vertex16.cuh"
-#include "ssplit.hpp"
 #include <sutil/vec_math.h>
 #include <optixPathTracer.h>  // OptiX SDK sample (Params, HitGroupData, payload semantics); -I<SDK>/SDK/optixPathTracer
 
@@ -223,6 +222,69 @@ __global__ void spawnKernel(const float* rays, const uint32_t* hit, const float*
         os[0] = o.x; os[1] = o.y; os[2] = o.z; os[3] = 0.0f; os[4] = sun.x; os[5] = sun.y; os[6] = sun.z; os[7] = tmax;
     }
 }
+// Unfinished-traversal retry (as demo/flyby.cu). The RT core can stop a query early: result slot 0x380 is
+// then non-zero and slot 0x300 holds only a partial result. Such rays are traced again from the root.
+// c: [0] unfinished rays, [1] unfinished with a triangle index out of range, [2] finished with one.
+__global__ void gatherUnfinished(const uint32_t* hit, const uint32_t* s0, const uint32_t* s1, int n, uint32_t nTri, const float* rays, int* c, int* idx, float* out) {
+    const int k = blockIdx.x * blockDim.x + threadIdx.x;
+    if (k >= n) return;
+    const bool bad = hit[k] != 0xffffffffu && (hit[k] & 0x0fffffffu) >= nTri, open = (s0[k] | s1[k]) != 0;
+    if (bad) atomicAdd(&c[open ? 1 : 2], 1);
+    if (!open) return;
+    const int j = atomicAdd(&c[0], 1);
+    idx[j] = k;
+    for (int q = 0; q < 8; ++q) out[8 * (size_t)j + q] = rays[8 * (size_t)k + q];
+}
+__global__ void scatterRetried(int m, const int* idx, const uint32_t* h, const uint32_t* d, const uint32_t* r0, const uint32_t* r1,
+                               uint32_t* H, uint32_t* D, uint32_t* S0, uint32_t* S1) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j < m) { const int k = idx[j]; H[k] = h[j]; D[k] = d[j]; S0[k] = r0[j]; S1[k] = r1[j]; }
+}
+struct Retry {
+    CUfunction fn = nullptr; uint32_t nTri = 0; int cap = 0; bool on = true;
+    float* rays = nullptr; uint32_t* o[4] = {}; int *idx = nullptr, *cnt = nullptr;
+    long long traced = 0, stopped = 0, badOpen = 0, badDone = 0, left = 0; int maxRounds = 0;
+    void launch(unsigned long long root, float* r, void* h, void* d, void* u, void* v, int n) {
+        unsigned long long R = root | (0x10000000ull << 32), a1 = (unsigned long long)r, a2 = (unsigned long long)h, a3 = (unsigned long long)d, a4 = (unsigned long long)u, a5 = (unsigned long long)v;
+        void* params[] = {&R, &a1, &a2, &a3, &a4, &a5, &n};
+        CU(cuLaunchKernel(fn, (n + 31) / 32, 1, 1, 32, 1, 1, 0, nullptr, params, nullptr));
+    }
+    // after a launch of n rays: finish the unfinished ones; returns how many there were
+    int finish(unsigned long long root, float* r, void* h, void* d, uint32_t* u, uint32_t* v, int n) {
+        if (n > cap) {
+            for (void* p : {(void*)rays, (void*)o[0], (void*)o[1], (void*)o[2], (void*)o[3], (void*)idx, (void*)cnt}) if (p) CK(cudaFree(p));
+            cap = n; CK(cudaMalloc((void**)&rays, (size_t)n * 32)); for (auto& p : o) CK(cudaMalloc((void**)&p, (size_t)n * 4)); CK(cudaMalloc((void**)&idx, (size_t)n * 4)); CK(cudaMalloc((void**)&cnt, 12));
+        }
+        traced += n;
+        int first = 0;
+        for (int round = 0; ; ++round) {
+            int c[3];
+            CK(cudaMemset(cnt, 0, 12));
+            gatherUnfinished<<<(n + 255) / 256, 256>>>((uint32_t*)h, u, v, n, nTri, r, cnt, idx, rays);
+            CK(cudaMemcpy(c, cnt, 12, cudaMemcpyDeviceToHost));
+            if (!round) { first = c[0]; stopped += c[0]; badOpen += c[1]; }
+            badDone += c[2];
+            if (c[2]) {  // diagnosis: what a finished ray with an impossible triangle index looks like, and what a second trace gives
+                std::vector<uint32_t> H(n), D(n), U(n), V(n); std::vector<float> Q((size_t)n * 8);
+                CK(cudaMemcpy(H.data(), h, (size_t)n * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(D.data(), d, (size_t)n * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(U.data(), u, (size_t)n * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(V.data(), v, (size_t)n * 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(Q.data(), r, (size_t)n * 32, cudaMemcpyDeviceToHost));
+                for (int k = 0; k < n; ++k) if (H[k] != 0xffffffffu && (H[k] & 0x0fffffffu) >= nTri) {
+                    float tt; memcpy(&tt, &D[k], 4); const float* q = &Q[(size_t)k * 8];
+                    CK(cudaMemcpy(rays, q, 32, cudaMemcpyHostToDevice)); launch(root, rays, o[0], o[1], o[2], o[3], 1); uint32_t h2, d2; CK(cudaMemcpy(&h2, o[0], 4, cudaMemcpyDeviceToHost)); CK(cudaMemcpy(&d2, o[1], 4, cudaMemcpyDeviceToHost)); float t2; memcpy(&t2, &d2, 4);
+                    printf("BADINDEX round %d ray %d of %d root %llx: hit %08x t %g status %08x %08x | o %.9g %.9g %.9g tmin %g d %.9g %.9g %.9g tmax %g | traced again: hit %08x t %g\n", round, k, n, root, H[k], tt, U[k], V[k], q[0], q[1], q[2], q[3], q[4], q[5], q[6], q[7], h2, t2);
+                    fflush(stdout);
+                }
+                CK(cudaMemset(cnt, 0, 12)); gatherUnfinished<<<(n + 255) / 256, 256>>>((uint32_t*)h, u, v, n, nTri, r, cnt, idx, rays);  // rays[] was borrowed
+            }
+            maxRounds = std::max(maxRounds, round);
+            if (!c[0] || !on) break;
+            if (round == 16) { left += c[0]; break; }
+            launch(root, rays, o[0], o[1], o[2], o[3], c[0]);
+            scatterRetried<<<(c[0] + 255) / 256, 256>>>(c[0], idx, o[0], o[1], o[2], o[3], (uint32_t*)h, (uint32_t*)d, u, v);
+        }
+        return first;
+    }
+    void report() const { printf("RETRY %s: %lld rays checked, %lld unfinished (%lld of them with a bad triangle index), finished with a bad index %lld, most rounds %d, left unfinished %lld\n", on ? "on" : "OFF", traced, stopped, badOpen, badDone, maxRounds, left); }
+};
 __global__ void spinKernel(long long cycles) {
     const long long t0 = clock64();
     while (clock64() - t0 < cycles) {}
@@ -313,48 +375,24 @@ int main(int argc, char** argv) {
     std::string depthDir;
     float cam[10];
     bool camSet = false, fastTrace = false;
-    ssplit::Params sp;  // --ssplit stop budget: SAH spatial-split partitioning (CPU prototype) before H-PLOC
-    bool ssplitOn = false, ssplitKeys = true;
     std::string order = "BTP";
     int flyLaps = 0;
     int ptFrames = 0, ptSpp = 0;  // --pathtrace frames spp: the OptiX SDK's optixPathTracer on each BVH (pt_sdk.optixir)
     bool hpIndexed = false;  // --indexed: H-PLOC reads the same deduplicated vertices + index buffer as fast build
+    bool fplocMode = false;  // --fploc: the fast-build preset (HplocOptions::fploc)
     bool qplocMode = false;  // --qploc: the quality preset (HplocOptions::qploc)
     bool useOptix = false;  // --optix (with --flyhot): trace via optixTrace (bench_rt.optixir next to the cubin)
     int bounces = 0;  // --bounces B: primary + B diffuse bounces + shadow rays per hit, per view (or default camera)  // --flyhot laps: each BVH flies the whole --views path on its own, caches hot
     for (int a = 3; a < argc; ++a) {
         const std::string s = argv[a];
-        if (s == "--fill") opt.fillSlots = true;
-        else if (s == "--quant") opt.quantAware = true;   // collapse: rate children by their quantized box
-        else if (s == "--fill3") opt.fill3 = true;        // collapse: fill short complets to a multiple of 3
-        else if (s == "--sortleaf") opt.sortLeaf = true;  // leaves: largest triangle first
-        else if (s == "--group3" && a + 1 < argc) opt.group3 = (float)atof(argv[++a]);  // new group of 3 only above this area ratio
-        else if (s == "--sahleaf") opt.sahLeaves = true;
-        else if (s == "--overlap" && a + 1 < argc) opt.overlapWeight = (float)atof(argv[++a]);
-        else if (s == "--extmorton") opt.extendedMorton = true;
-        else if (s == "--sizebits" && a + 1 < argc) opt.sizeBitsPos = atoi(argv[++a]);
-        else if (s == "--sizebits-width") opt.sizeBitsWidth = true;
-        else if (s == "--reinsert" && a + 1 < argc) opt.reinsertIterations = atoi(argv[++a]);
-        else if (s == "--rratio" && a + 1 < argc) opt.reinsertRatio = (float)atof(argv[++a]);
+        if (s == "--overlap" && a + 1 < argc) opt.overlapWeight = (float)atof(argv[++a]);
         else if (s == "--fasttrace") fastTrace = true;
-        else if (s == "--ssplit" && a + 2 < argc) { ssplitOn = true; sp.stopSize = atoi(argv[++a]); sp.budget = (float)atof(argv[++a]); }
-        else if (s == "--ssplit-nokeys") ssplitKeys = false;
-        else if (s == "--gsplit") opt.spatialSplits = true;
-        else if (s == "--presplit" && a + 2 < argc) { opt.presplit = true; opt.presplitK1 = (float)atof(argv[++a]); opt.presplitK2 = (float)atof(argv[++a]); }
         else if (s == "--indexed") hpIndexed = true;
-        else if (s == "--qploc") {  // the preset's passes, keeping any other flags
-            const ttu::HplocOptions q = ttu::HplocOptions::qploc();
-            opt.subdivide = q.subdivide; opt.subdivThreshold = q.subdivThreshold; opt.subdivMaxLevel = q.subdivMaxLevel;
-            if (opt.overlapWeight == 0.0f) opt.overlapWeight = q.overlapWeight;  // an explicit --overlap before --qploc wins
+        else if (s == "--qploc") {  // an explicit --overlap before it wins
+            if (opt.overlapWeight == 0.0f) opt.overlapWeight = ttu::HplocOptions::qploc().overlapWeight;
             qplocMode = true;
         }
-        else if (s == "--subdiv" && a + 2 < argc) { opt.subdivide = true; opt.subdivThreshold = (float)atof(argv[++a]); opt.subdivMaxLevel = atoi(argv[++a]); }
-        else if (s == "--split-budget" && a + 1 < argc) opt.splitBudget = (float)atof(argv[++a]);
-        else if (s == "--gsplit-stop" && a + 1 < argc) opt.splitStop = atoi(argv[++a]);
-        else if (s == "--gsplit-depth" && a + 1 < argc) opt.splitDepth = atoi(argv[++a]);
-        else if (s == "--gsplit-alpha" && a + 1 < argc) opt.splitAlpha = (float)atof(argv[++a]);
-        else if (s == "--ssplit-alpha" && a + 1 < argc) sp.alpha = (float)atof(argv[++a]);
-        else if (s == "--ssplit-depth" && a + 1 < argc) sp.pathBits = atoi(argv[++a]);
+        else if (s == "--fploc") { opt = ttu::HplocOptions::fploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
         else if (s == "--order" && a + 1 < argc) order = argv[++a];
         else if (s == "--flyhot" && a + 1 < argc) flyLaps = atoi(argv[++a]);
         else if (s == "--bounces" && a + 1 < argc) bounces = atoi(argv[++a]);
@@ -461,24 +499,11 @@ int main(int argc, char** argv) {
     };
 
     // ---- H-PLOC: built and traced without leaving the GPU
-    // QPLOC = the qploc() preset exactly; any extra pass flag shows up as +pass
-    std::string name = qplocMode ? "qploc" : "hploc";
+    // QPLOC = the qploc() preset exactly; changed options show up as +option
+    std::string name = fplocMode ? "fploc" : qplocMode ? "qploc" : "hploc";
     const ttu::HplocOptions q = ttu::HplocOptions::qploc();
-    const bool presetSub = qplocMode && opt.subdivide == q.subdivide && opt.subdivThreshold == q.subdivThreshold && opt.subdivMaxLevel == q.subdivMaxLevel;
-    if (opt.extendedMorton) name += "+extmorton";
-    if (opt.sahLeaves) name += "+sahleaf";
-    if (opt.fillSlots) name += "+fill";
-    if (opt.quantAware) name += "+quant";
-    if (opt.fill3) name += "+fill3";
-    if (opt.sortLeaf) name += "+sortleaf";
     if (hpIndexed) name += "+idx";
-    if (opt.group3 > 0.0f) { char b[32]; snprintf(b, sizeof b, "+g3_%g", opt.group3); name += b; }
-    if (opt.overlapWeight > 0.0f && !(qplocMode && opt.overlapWeight == q.overlapWeight)) { char b[32]; snprintf(b, sizeof b, "+ov%g", opt.overlapWeight); name += b; }
-    if (opt.sizeBitsPos >= 0) name += opt.sizeBitsWidth ? "+sizew" : "+size";
-    if (opt.reinsertIterations > 0) name += "+reinsert";
-    if (opt.spatialSplits) name += "+gsplit";
-    if (opt.presplit) name += "+presplit";
-    if (opt.subdivide && !presetSub) name += "+subdiv";
+    if (opt.overlapWeight > 0.0f && !((qplocMode || fplocMode) && opt.overlapWeight == q.overlapWeight)) { char b[32]; snprintf(b, sizeof b, "+ov%g", opt.overlapWeight); name += b; }
     // The builder holds its working buffers and a worst-case output reservation (1.2 GB at 12.8M
     // triangles); after timing, its tree is copied out (all offsets are relative) and it is freed.
     std::unique_ptr<ttu::HplocBuilder> hb;
@@ -492,7 +517,7 @@ int main(int argc, char** argv) {
         const uint32_t ns = std::min<uint32_t>(n, 1u << 16);
 
         for (char c : order) {
-            if (c == 'P') { ttu::HplocBuilder w(ns, opt); w.build(hpIndexed ? dVu : dVerts, ns, 0, nullptr, hpIndexed ? dIdx : nullptr); CK(cudaDeviceSynchronize()); continue; }
+            if (c == 'P') { ttu::HplocBuilder w(ns, opt); w.build(hpIndexed ? dVu : dVerts, ns, 0, hpIndexed ? dIdx : nullptr); CK(cudaDeviceSynchronize()); continue; }
             if (c == 'T' && !fastTrace) continue;
             OptixAccelBuildOptions ao = optixOpts(c);
             OptixBuildInput bs1 = inputFor(c);  // a slice: the first ns triangles
@@ -517,35 +542,14 @@ int main(int argc, char** argv) {
         if (c == 'P') {
             // no OptiX build after this one: free the 16-byte copy before H-PLOC's own peak
             if (!hpIndexed && order.find_first_of("BT", order.find('P')) == std::string::npos) freeLayout();
-            uint32_t nLeaves = n;
-            ttu::HplocRefs refs, *pr = nullptr;
-            char spNote[160] = "";
-            if (ssplitOn) {
-                const auto t0 = std::chrono::steady_clock::now();
-                ssplit::Result r = ssplit::partition(verts.data(), n, sp);
-                const double cpuMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-                nLeaves = (uint32_t)r.prim.size();
-                float* dB; uint32_t *dP, *dK;
-                CK(cudaMalloc((void**)&dB, r.boxes.size() * 4)); CK(cudaMalloc((void**)&dP, r.prim.size() * 4)); CK(cudaMalloc((void**)&dK, r.keys.size() * 4));
-                CK(cudaMemcpy(dB, r.boxes.data(), r.boxes.size() * 4, cudaMemcpyHostToDevice));
-                CK(cudaMemcpy(dP, r.prim.data(), r.prim.size() * 4, cudaMemcpyHostToDevice));
-                CK(cudaMemcpy(dK, r.keys.data(), r.keys.size() * 4, cudaMemcpyHostToDevice));
-                refs.boxes = dB; refs.prim = dP; refs.keys = ssplitKeys ? dK : nullptr; refs.triCount = n;
-                pr = &refs;
-                snprintf(spNote, sizeof spNote, ", %u refs (+%.1f%%), %zu spatial / %zu object splits, %zu partitions, CPU %.0f ms",
-                         nLeaves, 100.0 * (nLeaves - n) / n, r.spatialSplits, r.objectSplits, r.partitions, cpuMs);
-                name += ssplitKeys ? "+ssplit" : "+ssplitM";
-            }
-            hb = std::make_unique<ttu::HplocBuilder>(nLeaves, opt);
+            hb = std::make_unique<ttu::HplocBuilder>(n, opt);
             const float* hv = hpIndexed ? dVu : dVerts;
             const uint32_t* hix = hpIndexed ? dIdx : nullptr;
-            hb->build(hv, nLeaves, 0, pr, hix);
+            hb->build(hv, n, 0, hix);
             memMark();
-            const float ms = timeBuild(tm, [&] { hb->build(hv, nLeaves, 0, pr, hix); });
+            const float ms = timeBuild(tm, [&] { hb->build(hv, n, 0, hix); });
             if (hb->overflowed()) { fprintf(stderr, "%s: output buffer too small\n", name.c_str()); return 3; }
-            if (opt.spatialSplits || opt.presplit || opt.subdivide) snprintf(spNote, sizeof spNote, ", %u refs (+%.1f%%)", hb->leafCount(), 100.0 * (hb->leafCount() - n) / n);
-            snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB, %u moves%s", hb->completCount(), hb->blockCount(),
-                     hb->usedBytes() / 1048576.0, hb->reinsertedCount(), spNote);
+            snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB", hb->completCount(), hb->blockCount(), hb->usedBytes() / 1048576.0);
             CK(cudaMalloc((void**)&hplocTree, hb->usedBytes()));
             CK(cudaMemcpy((void*)hplocTree, hb->bvh(), hb->usedBytes(), cudaMemcpyDeviceToDevice));
             hplocComplets = hb->completCount();
@@ -585,21 +589,46 @@ int main(int argc, char** argv) {
         const float compactMs = timeBuild(tm, [&] { OX(optixAccelCompact(octx, 0, h, cgas, csize, &ch)); });
         uint32_t rootOff = 0;  // header word +0x20: offset of the root complet (metadata read, after timing)
         CK(cudaMemcpy(&rootOff, (void*)(cgas + 0x20), 4, cudaMemcpyDeviceToHost));
-        for (CUdeviceptr p : {tmp, gas, dSize}) CK(cudaFree((void*)p));
+        // BENCH_OPTIX_RAW: also time build + size readback + compact end to end (compacted buffer already
+        // allocated), and keep a tree built without ALLOW_COMPACTION to trace as "optix_uncompacted"
+        const bool raw = getenv("BENCH_OPTIX_RAW") != nullptr;
+        float fullMs = 0, rawMs = 0;
+        uint32_t rawOff = 0;
+        OptixTraversableHandle rh = 0;
+        if (raw) {
+            fullMs = timeBuild(tm, [&] {
+                build(&em);
+                uint64_t z = 0;
+                CK(cudaMemcpy(&z, (void*)dSize, 8, cudaMemcpyDeviceToHost));
+                OX(optixAccelCompact(octx, 0, h, cgas, z, &ch));
+            });
+            ao.buildFlags &= ~(unsigned)OPTIX_BUILD_FLAG_ALLOW_COMPACTION;
+            rawMs = timeBuild(tm, [&] { build(nullptr); });
+            rh = h;
+            CK(cudaMemcpy(&rawOff, (void*)(gas + 0x20), 4, cudaMemcpyDeviceToHost));
+        }
+        for (CUdeviceptr p : {tmp, dSize}) CK(cudaFree((void*)p));
+        if (!raw) CK(cudaFree((void*)gas));
         snprintf(note, sizeof note, "%.1f MB compacted, %.1f MB built, compaction %.3f ms", csize / 1048576.0,
                  bs.outputSizeInBytes / 1048576.0, compactMs);
         dumpTree(c == 'B' ? "fast_build" : "fast_trace", cgas, csize);
         trees.push_back({c == 'B' ? "optix_fast_build" : "optix_fast_trace", cgas + rootOff, ms, note, ch, cgas});
+        if (raw) {
+            printf("BUILDCOMPACT %s %.4f\n", c == 'B' ? "optix_fast_build" : "optix_fast_trace", fullMs);
+            if (c == 'B') { snprintf(note, sizeof note, "%.1f MB, built without ALLOW_COMPACTION", bs.outputSizeInBytes / 1048576.0); trees.push_back({"optix_uncompacted", gas + rawOff, rawMs, note, rh, gas}); }
+            else CK(cudaFree((void*)gas));
+        }
     }
     freeLayout();
 
     // trees[] in B, T, P order (B is the reference); the trace rotation starts in --order.
-    auto rank = [&](const Tree& t) { return t.name == "optix_fast_build" ? 0 : t.name == "optix_fast_trace" ? 1 : 2; };
+    auto rank = [&](const Tree& t) { return t.name == "optix_fast_build" || t.name == "optix_uncompacted" ? 0 : t.name == "optix_fast_trace" ? 1 : 2; };
     std::vector<size_t> tracePerm;
     std::stable_sort(trees.begin(), trees.end(), [&](const Tree& a, const Tree& b) { return rank(a) < rank(b); });
     for (char c : order)
         for (size_t k = 0; k < trees.size(); ++k)
             if (rank(trees[k]) == (c == 'B' ? 0 : c == 'T' ? 1 : 2)) tracePerm.push_back(k);
+    if (order[0] == 'P') std::reverse(tracePerm.begin(), tracePerm.end());  // so the two fast-build trees also swap places
     memMark();
     printf("MEM free %.0f MB at peak, %.0f MB while tracing, of %.0f MB\n", minFree / 1048576.0, memFree / 1048576.0, memTotal / 1048576.0);
     if (minFree < (256u << 20)) printf("WARNING: GPU memory nearly full: WDDM may have moved allocations to system memory\n");
@@ -736,13 +765,18 @@ int main(int argc, char** argv) {
     }
 
     // ---- trace: patched TTU kernel
-    std::ifstream cf(argv[2], std::ios::binary);
+    // ttu_trace_status.cubin is the same kernel exporting result slot 0x380 in place of u, v (for the retry)
+    std::string cubPath = argv[2];
+    { const std::string from = "ttu_trace.cubin"; const size_t p = cubPath.rfind(from); if (p != std::string::npos && p + from.size() == cubPath.size()) cubPath.replace(p, from.size(), "ttu_trace_status.cubin"); }
+    std::ifstream cf(cubPath, std::ios::binary);
     std::vector<char> cubin((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
-    if (cubin.empty()) { fprintf(stderr, "cannot read %s\n", argv[2]); return 1; }
+    if (cubin.empty()) { fprintf(stderr, "cannot read %s\n", cubPath.c_str()); return 1; }
     CUmodule mod;
     CUfunction fn;
     CU(cuModuleLoadData(&mod, cubin.data()));
     CU(cuModuleGetFunction(&fn, mod, "ttu_bvh_trace"));
+    Retry retry;
+    retry.fn = fn; retry.nTri = n; retry.on = !getenv("BENCH_NORETRY");
 
     if (bounces > 0) {
         // Path-tracer workload. Per view: primary rays, then from fast build's hits a shadow set and a
@@ -773,6 +807,7 @@ int main(int argc, char** argv) {
             void* params[] = {&r, &a1, &a2, &a3, &a4, &a5, &cnt};
             CU(cuLaunchKernel(fn, (nr + 31) / 32, 1, 1, 32, 1, 1, 0, nullptr, params, nullptr));
         };
+        auto finish = [&](CUdeviceptr root, float* rays, int nr) { return retry.finish((unsigned long long)root, rays, dHit, dDist, dU, dV, nr); };
         struct Set { std::string name; float* d; int n; };
         printf("\nBOUNCES %d diffuse bounces + shadow rays (sun), %d timed laps per BVH, hot\n", bounces, laps);
         std::vector<Rays> prim;
@@ -787,7 +822,7 @@ int main(int argc, char** argv) {
             sets.push_back(p0);
             Set cur = p0;
             for (int depth = 1; depth <= bounces; ++depth) {
-                trace(trees[ref].root, cur.d, cur.n);
+                trace(trees[ref].root, cur.d, cur.n); finish(trees[ref].root, cur.d, cur.n);
                 Set bs{"bounce" + std::to_string(depth), nullptr, 0}, ss{"shadow" + std::to_string(depth), nullptr, 0};
                 CK(cudaMalloc((void**)&bs.d, (size_t)cur.n * 32)); CK(cudaMalloc((void**)&ss.d, (size_t)cur.n * 32));
                 CK(cudaMemset(dCnt, 0, 8));
@@ -802,7 +837,7 @@ int main(int argc, char** argv) {
             std::vector<std::vector<uint32_t>> rh(sets.size()); std::vector<std::vector<float>> rt(sets.size());
             for (size_t k = 0; k < sets.size(); ++k) {
                 if (!sets[k].n) continue;
-                trace(trees[ref].root, sets[k].d, sets[k].n); CK(cudaDeviceSynchronize());
+                trace(trees[ref].root, sets[k].d, sets[k].n); finish(trees[ref].root, sets[k].d, sets[k].n);
                 rh[k].resize(sets[k].n); rt[k].resize(sets[k].n);
                 CK(cudaMemcpy(rh[k].data(), dHit, sets[k].n * 4, cudaMemcpyDeviceToHost));
                 CK(cudaMemcpy(rt[k].data(), dDist, sets[k].n * 4, cudaMemcpyDeviceToHost));
@@ -822,22 +857,27 @@ int main(int argc, char** argv) {
                 }
                 for (size_t k = 0; k < sets.size(); ++k) {
                     if (!sets[k].n) continue;
-                    int diff = 0, hits = 0;
-                    trace(trees[b].root, sets[k].d, sets[k].n); CK(cudaDeviceSynchronize());
+                    int diff[2] = {}, hits = 0, stopped = 0;  // wrong rays before and after the retry
+                    trace(trees[b].root, sets[k].d, sets[k].n);
                     std::vector<uint32_t> h(sets[k].n); std::vector<float> t(sets[k].n);
-                    CK(cudaMemcpy(h.data(), dHit, sets[k].n * 4, cudaMemcpyDeviceToHost));
-                    CK(cudaMemcpy(t.data(), dDist, sets[k].n * 4, cudaMemcpyDeviceToHost));
-                    for (int q = 0; q < sets[k].n; ++q) {
-                        const bool a0 = rh[k][q] != 0xffffffffu, a1 = h[q] != 0xffffffffu;
-                        hits += a1;
-                        diff += a0 != a1 || (a0 && std::fabs(rt[k][q] - t[q]) > 1e-4f * std::max(1.0f, std::fabs(rt[k][q])));
+                    for (int pass = 0; pass < 2; ++pass) {
+                        if (pass) stopped = finish(trees[b].root, sets[k].d, sets[k].n);
+                        CK(cudaMemcpy(h.data(), dHit, sets[k].n * 4, cudaMemcpyDeviceToHost));
+                        CK(cudaMemcpy(t.data(), dDist, sets[k].n * 4, cudaMemcpyDeviceToHost));
+                        hits = 0;
+                        for (int q = 0; q < sets[k].n; ++q) {
+                            const bool a0 = rh[k][q] != 0xffffffffu, a1 = h[q] != 0xffffffffu;
+                            hits += a1;
+                            diff[pass] += a0 != a1 || (a0 && std::fabs(rt[k][q] - t[q]) > 1e-4f * std::max(1.0f, std::fabs(rt[k][q])));
+                        }
                     }
-                    printf("  BOUNCE %s %s %s rays %d hits %d ms %.4f differ %d\n", pr.name.c_str(), sets[k].name.c_str(), trees[b].name.c_str(),
-                           sets[k].n, hits, median(ms[k]), diff);
+                    printf("  BOUNCE %s %s %s rays %d hits %d ms %.4f differ %d (before retry %d, unfinished %d)\n", pr.name.c_str(), sets[k].name.c_str(), trees[b].name.c_str(),
+                           sets[k].n, hits, median(ms[k]), diff[1], diff[0], stopped);
                 }
             }
             for (Set& st : sets) CK(cudaFree(st.d));
         }
+        retry.report();
         for (auto& t : trees) printf("BUILDRESULT %s %s %.4f\n", sceneName.c_str(), t.name.c_str(), t.buildMs);
         return 0;
     }
@@ -929,6 +969,7 @@ int main(int argc, char** argv) {
             for (size_t b = 0; b <= trees.size(); ++b) {
                 CK(cudaMemset(dHit, 0xcd, (size_t)nr * 4));
                 frame(k, b % trees.size());
+                if (!useOptix) retry.finish((unsigned long long)trees[b % trees.size()].root, dRays, dHit, dDist, dU, dV, nr);
                 CK(cudaDeviceSynchronize());
                 CK(cudaMemcpy(b ? h1.data() : h0.data(), dHit, nr * 4, cudaMemcpyDeviceToHost));
                 CK(cudaMemcpy(b ? t1.data() : t0.data(), dDist, nr * 4, cudaMemcpyDeviceToHost));
@@ -944,6 +985,7 @@ int main(int argc, char** argv) {
             }
         for (size_t b = 0; b < trees.size(); ++b) printf("  FLYDIFFER %s %d\n", trees[b].name.c_str(), differ[b]);
         printf("  FLYDIFFER fast_build_again %d\n", differ[trees.size()]);
+        if (!useOptix) retry.report();
         for (auto& t : trees) printf("BUILDRESULT %s %s %.4f\n", sceneName.c_str(), t.name.c_str(), t.buildMs);
         return 0;
     }
@@ -967,7 +1009,7 @@ int main(int argc, char** argv) {
         auto run = [&](const Tree& t, std::vector<uint32_t>& hit, std::vector<float>& dist) {
             CK(cudaMemset(dHit, 0xcd, nr * 4));
             launch(t.root);
-            CK(cudaDeviceSynchronize());
+            retry.finish((unsigned long long)t.root, dRays, dHit, dDist, dU, dV, nr);
             hit.resize(nr);
             dist.resize(nr);
             CK(cudaMemcpy(hit.data(), dHit, nr * 4, cudaMemcpyDeviceToHost));
@@ -1027,6 +1069,7 @@ int main(int argc, char** argv) {
         }
         for (void* p : {(void*)dRays, (void*)dHit, (void*)dDist, (void*)dU, (void*)dV}) CK(cudaFree(p));
     }
+    retry.report();
     for (auto& t : trees) printf("BUILDRESULT %s %s %.4f\n", sceneName.c_str(), t.name.c_str(), t.buildMs);
     return 0;
 }

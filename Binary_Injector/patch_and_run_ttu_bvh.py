@@ -125,6 +125,25 @@ def _update_regcount(data: bytearray, sec_name: str, target_regs: int) -> None:
             struct.pack_into("<I", data, hdr + 0x2C, (sh_info & 0x00FFFFFF) | (target_regs << 24))
 
 
+def find_anchor_stores(instrs) -> List[int]:
+    """Offsets of the placeholder's dead-code anchor store: if (acc == 0xDEADBEEF) sink[0] = acc.
+
+    Once the markers are patched, acc is a sum of live registers and does hit 0xDEADBEEF (about once in
+    2^32 rays), so the store must go: it overwrote ray 0's hit. The disassembler prints the constant as
+    0xdeadbeef or as -0x21524111; the store is the first one predicated on that comparison."""
+    out, pred = [], None
+    for ins in instrs:
+        t = ins.text.lower()
+        if "isetp" in t and ("0xdeadbeef" in t or "-0x21524111" in t):
+            pred = t.replace(",", " ").split()[1]
+        elif pred and f"@!{pred} st" in t:
+            out.append(ins.offset)
+            pred = None
+    if not out:
+        raise RuntimeError("anchor store (acc == 0xDEADBEEF) not found: it would corrupt results if left in")
+    return out
+
+
 def patch_cubin_with_ttu(in_cubin: Path, out_cubin: Path, sm: str = "89",
                          export_regs: Tuple[int, int, int, int] = (32, 33, 34, 35)) -> Dict[str, int]:
     """Patch generated TTU traversal instructions into a placeholder cubin using EOSS.
@@ -146,7 +165,7 @@ def patch_cubin_with_ttu(in_cubin: Path, out_cubin: Path, sm: str = "89",
     in_regs: Dict[int, Tuple[bool, int, int]] = {}
     out_regs: Dict[int, Tuple[int, int]] = {}
     membar_offs: List[int] = []
-    dead_offs: List[int] = []
+    dead_offs: List[int] = find_anchor_stores(instrs)
 
     for ins in instrs:
         text = ins.text
@@ -160,8 +179,6 @@ def patch_cubin_with_ttu(in_cubin: Path, out_cubin: Path, sm: str = "89",
                 out_regs[k] = (_parse_reg(dst_tok), ins.offset)
         if "MEMBAR.SC.CTA" in text:
             membar_offs.append(ins.offset)
-        if "0xdeadbeef" in text.lower():
-            dead_offs.append(ins.offset)
 
     if len(in_regs) != 10 or len(out_regs) != 4:
         raise RuntimeError(f"Marker mismatch: found {len(in_regs)}/10 inputs, {len(out_regs)}/4 outputs")
