@@ -189,23 +189,18 @@ __global__ void pinholeKernel(float* rays, Cam c, int side) {
 // (cosine-weighted about the normal, facing the incoming ray) and, if the surface faces the sun, a
 // shadow ray toward it; both start just off the surface and are compacted (atomic counters).
 __device__ inline uint32_t pcg(uint32_t v) { v = v * 747796405u + 2891336453u; v = ((v >> ((v >> 28) + 4)) ^ v) * 277803737u; return (v >> 22) ^ v; }
-__global__ void spawnKernel(const float* rays, const uint32_t* hit, const float* dist, int n, const float* tri, float eps,
-                            float3 sun, float tmax, uint32_t seed, float* bounce, float* shadow, int* counts) {
-    const int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i >= n || hit[i] == 0xffffffffu) return;
-    const float* r = rays + 8 * (size_t)i;
-    const float t = dist[i];
+__device__ __forceinline__ void bounceRay(const float* r, uint32_t hit, float t, const float* tri, float eps, uint32_t id, uint32_t seed, float3& o, float3& nn, float3& w) {
     const float3 d = make_float3(r[4], r[5], r[6]);
     const float3 p = make_float3(r[0] + t * d.x, r[1] + t * d.y, r[2] + t * d.z);
-    const float* v = tri + 9 * (size_t)(hit[i] & 0x0fffffffu);
+    const float* v = tri + 9 * (size_t)(hit & 0x0fffffffu);
     const float3 e1 = make_float3(v[3] - v[0], v[4] - v[1], v[5] - v[2]), e2 = make_float3(v[6] - v[0], v[7] - v[1], v[8] - v[2]);
-    float3 nn = make_float3(e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x);
+    nn = make_float3(e1.y * e2.z - e1.z * e2.y, e1.z * e2.x - e1.x * e2.z, e1.x * e2.y - e1.y * e2.x);
     float l = rsqrtf(fmaxf(nn.x * nn.x + nn.y * nn.y + nn.z * nn.z, 1e-30f));
     nn = make_float3(nn.x * l, nn.y * l, nn.z * l);
     if (nn.x * d.x + nn.y * d.y + nn.z * d.z > 0) nn = make_float3(-nn.x, -nn.y, -nn.z);  // face the incoming ray
-    const float3 o = make_float3(p.x + eps * nn.x, p.y + eps * nn.y, p.z + eps * nn.z);
+    o = make_float3(p.x + eps * nn.x, p.y + eps * nn.y, p.z + eps * nn.z);
     // bounce: cosine-weighted hemisphere about nn
-    uint32_t h = pcg(i ^ pcg(seed));
+    uint32_t h = pcg(id ^ pcg(seed));
     const float u1 = (h & 0xffffff) / 16777216.0f; h = pcg(h);
     const float u2 = (h & 0xffffff) / 16777216.0f;
     const float rr = sqrtf(u1), ph = 6.2831853f * u2;
@@ -214,7 +209,14 @@ __global__ void spawnKernel(const float* rays, const uint32_t* hit, const float*
     l = rsqrtf(b1.x * b1.x + b1.y * b1.y + b1.z * b1.z); b1 = make_float3(b1.x * l, b1.y * l, b1.z * l);
     const float3 b2 = make_float3(nn.y * b1.z - nn.z * b1.y, nn.z * b1.x - nn.x * b1.z, nn.x * b1.y - nn.y * b1.x);
     const float x = rr * cosf(ph), y = rr * sinf(ph), z = sqrtf(fmaxf(0.0f, 1 - u1));
-    const float3 w = make_float3(x * b1.x + y * b2.x + z * nn.x, x * b1.y + y * b2.y + z * nn.y, x * b1.z + y * b2.z + z * nn.z);
+    w = make_float3(x * b1.x + y * b2.x + z * nn.x, x * b1.y + y * b2.y + z * nn.y, x * b1.z + y * b2.z + z * nn.z);
+}
+__global__ void spawnKernel(const float* rays, const uint32_t* hit, const float* dist, int n, const float* tri, float eps,
+                            float3 sun, float tmax, uint32_t seed, float* bounce, float* shadow, int* counts) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n || hit[i] == 0xffffffffu) return;
+    float3 o, nn, w;
+    bounceRay(rays + 8 * (size_t)i, hit[i], dist[i], tri, eps, i, seed, o, nn, w);
     float* ob = bounce + 8 * (size_t)atomicAdd(&counts[0], 1);
     ob[0] = o.x; ob[1] = o.y; ob[2] = o.z; ob[3] = 0.0f; ob[4] = w.x; ob[5] = w.y; ob[6] = w.z; ob[7] = tmax;
     if (nn.x * sun.x + nn.y * sun.y + nn.z * sun.z > 0) {
@@ -222,6 +224,25 @@ __global__ void spawnKernel(const float* rays, const uint32_t* hit, const float*
         os[0] = o.x; os[1] = o.y; os[2] = o.z; os[3] = 0.0f; os[4] = sun.x; os[5] = sun.y; os[6] = sun.z; os[7] = tmax;
     }
 }
+// --fan F: F bounce rays from every camera hit. Ray first + j of nHits x F: grouped = all F of a hit side by side, else one per hit, F times over.
+__global__ void fanKernel(const float* rays, const uint32_t* hit, const float* dist, const int* list, int nHits, int F, bool grouped, long long first, int n, const float* tri, float eps, float tmax, uint32_t seed, float* out) {
+    const int j = blockIdx.x * blockDim.x + threadIdx.x;
+    if (j >= n) return;
+    const long long g = first + j;
+    const int i = list[grouped ? g / F : g % nHits], s = (int)(grouped ? g % F : g / nHits);
+    float3 o, nn, w;
+    bounceRay(rays + 8 * (size_t)i, hit[i], dist[i], tri, eps, i, seed + s, o, nn, w);
+    float* q = out + 8 * (size_t)j;
+    q[0] = o.x; q[1] = o.y; q[2] = o.z; q[3] = 0.0f; q[4] = w.x; q[5] = w.y; q[6] = w.z; q[7] = tmax;
+}
+__global__ void compareKernel(const uint32_t* h, const float* t, const uint32_t* rh, const float* rt, int n, int* c) {  // c: hits, wrong
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n) return;
+    const bool a = rh[i] != 0xffffffffu, b = h[i] != 0xffffffffu;
+    if (b) atomicAdd(c, 1);
+    if (a != b || (a && fabsf(rt[i] - t[i]) > 1e-4f * fmaxf(1.0f, fabsf(rt[i])))) atomicAdd(c + 1, 1);
+}
+
 // Unfinished-traversal retry (as demo/flyby.cu). The RT core can stop a query early: result slot 0x380 is
 // then non-zero and slot 0x300 holds only a partial result. Such rays are traced again from the root.
 // c: [0] unfinished rays, [1] unfinished with a triangle index out of range, [2] finished with one.
@@ -290,6 +311,12 @@ __global__ void spinKernel(long long cycles) {
     while (clock64() - t0 < cycles) {}
 }
 static void warmClocks() {
+    static bool woken = false;  // the first time, about 2 s of compute and memory traffic: loading a scene leaves the GPU idle, and
+    for (int i = 0; i < 12 && !woken; ++i) {  // 0.15 s of spinning left whichever builder was timed first up to 25% slow (dragon)
+        spinKernel<<<64, 128>>>(300000000ll);
+        for (int k = 0; k < 40; ++k) flushL2();
+    }
+    woken = true;
     spinKernel<<<64, 128>>>(300000000ll);
     CK(cudaDeviceSynchronize());
 }
@@ -382,20 +409,24 @@ int main(int argc, char** argv) {
     bool fplocMode = false;  // --fploc: the fast-build preset (HplocOptions::fploc)
     bool qplocMode = false;  // --qploc: the quality preset (HplocOptions::qploc)
     bool useOptix = false;  // --optix (with --flyhot): trace via optixTrace (bench_rt.optixir next to the cubin)
+    int fan = 0;  // --fan F: per view, F bounce rays from every camera hit, all trees, in both launch orders
     int bounces = 0;  // --bounces B: primary + B diffuse bounces + shadow rays per hit, per view (or default camera)  // --flyhot laps: each BVH flies the whole --views path on its own, caches hot
     for (int a = 3; a < argc; ++a) {
         const std::string s = argv[a];
         if (s == "--overlap" && a + 1 < argc) opt.overlapWeight = (float)atof(argv[++a]);
         else if (s == "--fasttrace") fastTrace = true;
         else if (s == "--indexed") hpIndexed = true;
+        else if (s == "--flat") hpIndexed = false;
         else if (s == "--qploc") {  // an explicit --overlap before it wins
             if (opt.overlapWeight == 0.0f) opt.overlapWeight = ttu::HplocOptions::qploc().overlapWeight;
-            qplocMode = true;
+            qplocMode = hpIndexed = true;  // vertex ids by default, like fast build (--flat after it: plain triangles)
         }
         else if (s == "--fploc") { opt = ttu::HplocOptions::fploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
+        else if (s == "--aploc") { opt = ttu::HplocOptions::aploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
         else if (s == "--order" && a + 1 < argc) order = argv[++a];
         else if (s == "--flyhot" && a + 1 < argc) flyLaps = atoi(argv[++a]);
         else if (s == "--bounces" && a + 1 < argc) bounces = atoi(argv[++a]);
+        else if (s == "--fan" && a + 1 < argc) fan = atoi(argv[++a]);
         else if (s == "--optix") useOptix = true;
         else if (s == "--pathtrace" && a + 2 < argc) { useOptix = true; ptFrames = atoi(argv[++a]); ptSpp = atoi(argv[++a]); }
         else if (s == "--views" && a + 1 < argc) views = loadViews(argv[++a]);
@@ -500,9 +531,9 @@ int main(int argc, char** argv) {
 
     // ---- H-PLOC: built and traced without leaving the GPU
     // QPLOC = the qploc() preset exactly; changed options show up as +option
-    std::string name = fplocMode ? "fploc" : qplocMode ? "qploc" : "hploc";
+    std::string name = fplocMode ? (opt.groupGrowth > 0.0f ? "aploc" : "fploc") : qplocMode ? "qploc" : "hploc";
     const ttu::HplocOptions q = ttu::HplocOptions::qploc();
-    if (hpIndexed) name += "+idx";
+    if (hpIndexed != qplocMode) name += hpIndexed ? "+idx" : "+flat";
     if (opt.overlapWeight > 0.0f && !((qplocMode || fplocMode) && opt.overlapWeight == q.overlapWeight)) { char b[32]; snprintf(b, sizeof b, "+ov%g", opt.overlapWeight); name += b; }
     // The builder holds its working buffers and a worst-case output reservation (1.2 GB at 12.8M
     // triangles); after timing, its tree is copied out (all offsets are relative) and it is freed.
@@ -778,7 +809,7 @@ int main(int argc, char** argv) {
     Retry retry;
     retry.fn = fn; retry.nTri = n; retry.on = !getenv("BENCH_NORETRY");
 
-    if (bounces > 0) {
+    if (bounces > 0 || fan > 0) {
         // Path-tracer workload. Per view: primary rays, then from fast build's hits a shadow set and a
         // bounce set; repeat from the bounce set B times. All BVHs trace the same ray sets. Then per BVH
         // (in --order): one untimed pass over all sets, 5 timed laps (event-timed launches, no flushes:
@@ -815,6 +846,36 @@ int main(int argc, char** argv) {
         std::vector<cudaEvent_t> ev;
         uint32_t seed = 1;
         for (const Rays& pr : prim) {
+            if (fan > 0) {
+                // batches of up to nrays rays; per batch every tree (order swaps from batch to batch): one untimed trace, 3 timed, median. Same rays for all.
+                const int np = (int)(pr.data.size() / 8); const uint32_t base = getenv("FAN_SEED") ? (uint32_t)atoi(getenv("FAN_SEED")) * 100003u : 0;
+                float *pd, *pt, *fd, *rt; uint32_t *ph, *rh; int *list, *cc;
+                CK(cudaMalloc((void**)&pd, np * 32ull)); CK(cudaMalloc((void**)&pt, np * 4ull)); CK(cudaMalloc((void**)&ph, np * 4ull)); CK(cudaMalloc((void**)&list, np * 4ull)); CK(cudaMalloc((void**)&fd, maxR * 32ull)); CK(cudaMalloc((void**)&rt, maxR * 4ull)); CK(cudaMalloc((void**)&rh, maxR * 4ull)); CK(cudaMalloc((void**)&cc, 8));
+                CK(cudaMemcpy(pd, pr.data.data(), np * 32ull, cudaMemcpyHostToDevice));
+                trace(trees[ref].root, pd, np); finish(trees[ref].root, pd, np);
+                CK(cudaMemcpy(ph, dHit, np * 4ull, cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(pt, dDist, np * 4ull, cudaMemcpyDeviceToDevice));
+                std::vector<uint32_t> hh(np); CK(cudaMemcpy(hh.data(), ph, np * 4ull, cudaMemcpyDeviceToHost)); std::vector<int> l; for (int i = 0; i < np; ++i) if (hh[i] != 0xffffffffu) l.push_back(i);
+                const int nh = (int)l.size(); const long long total = (long long)nh * fan; if (nh) CK(cudaMemcpy(list, l.data(), nh * 4ull, cudaMemcpyHostToDevice));
+                warmClocks();
+                for (int grouped = 0; grouped < 2 && nh; ++grouped) {
+                    std::vector<double> sum(trees.size(), 0.0); std::vector<long long> wrong(trees.size(), 0), hits(trees.size(), 0); int batch = 0;
+                    for (long long first = 0; first < total; first += maxR, ++batch) {
+                        const int nr = (int)std::min<long long>(maxR, total - first);
+                        fanKernel<<<(nr + 255) / 256, 256>>>(pd, ph, pt, list, nh, fan, grouped != 0, first, nr, dTri, eps, tmax, base + 1, fd);
+                        trace(trees[ref].root, fd, nr); finish(trees[ref].root, fd, nr); CK(cudaMemcpy(rh, dHit, nr * 4ull, cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(rt, dDist, nr * 4ull, cudaMemcpyDeviceToDevice));
+                        for (size_t k = 0; k < trees.size(); ++k) {
+                            const size_t b = tracePerm[batch & 1 ? trees.size() - 1 - k : k]; std::vector<float> ms;
+                            trace(trees[b].root, fd, nr); CK(cudaDeviceSynchronize());
+                            for (int lap = 0; lap < 3; ++lap) { tm.start(); trace(trees[b].root, fd, nr); ms.push_back(tm.stop()); }
+                            sum[b] += median(ms); finish(trees[b].root, fd, nr); int c[2]; CK(cudaMemset(cc, 0, 8)); compareKernel<<<(nr + 255) / 256, 256>>>(dHit, dDist, rh, rt, nr, cc); CK(cudaMemcpy(c, cc, 8, cudaMemcpyDeviceToHost)); hits[b] += c[0]; wrong[b] += c[1];
+                        }
+                    }
+                    for (size_t b = 0; b < trees.size(); ++b) printf("  FAN %s %s %s rays %lld hits %lld ms %.3f differ %lld\n", pr.name.c_str(), grouped ? "grouped" : "passes", trees[b].name.c_str(), total, hits[b], sum[b], wrong[b]);
+                    fflush(stdout);
+                }
+                for (void* q : {(void*)pd, (void*)pt, (void*)ph, (void*)list, (void*)fd, (void*)rt, (void*)rh, (void*)cc}) CK(cudaFree(q));
+                if (!bounces) continue;
+            }
             std::vector<Set> sets;
             Set p0{"primary", nullptr, (int)(pr.data.size() / 8)};
             CK(cudaMalloc((void**)&p0.d, pr.data.size() * 4));
@@ -831,6 +892,15 @@ int main(int argc, char** argv) {
                 bs.n = c[0]; ss.n = c[1];
                 sets.push_back(ss); sets.push_back(bs); cur = bs;
                 if (!cur.n) break;
+            }
+            if (const char* rf = getenv("BENCH_RAYS")) {  // every 32nd ray of each set, for prof/treeprof.cpp
+                FILE* f = fopen(rf, &pr == &prim[0] ? "wb" : "ab");
+                for (const Set& st : sets) {
+                    std::vector<float> h((size_t)st.n * 8), o; if (st.n) CK(cudaMemcpy(h.data(), st.d, h.size() * 4, cudaMemcpyDeviceToHost));
+                    for (size_t q = 0; q < (size_t)st.n; q += 32) o.insert(o.end(), &h[8 * q], &h[8 * q] + 8);
+                    char nm[16] = {}; strncpy(nm, st.name.c_str(), 15); const int m = (int)(o.size() / 8); fwrite(nm, 1, 16, f); fwrite(&m, 4, 1, f); fwrite(o.data(), 4, o.size(), f);
+                }
+                fclose(f);
             }
             while (ev.size() < 2 * sets.size()) { cudaEvent_t e; CK(cudaEventCreate(&e)); ev.push_back(e); }
             // reference hits per set

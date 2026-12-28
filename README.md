@@ -88,7 +88,7 @@ set BVH=ploc_build.cpp morton.cpp presplit.cpp collapse.cpp
 
 cd hploc
 nvcc -O3 -std=c++17 -arch=sm_89 -I%OPTIX% bench\bench.cu hploc_builder.cu -o bench.exe -lcuda -ladvapi32
-bench.exe scene.bin ttu_trace.cubin [rays] [--qploc | --fploc] [--indexed] [--fasttrace] [--views views\powerplant_sweep.txt]
+bench.exe scene.bin ttu_trace.cubin [rays] [--qploc | --fploc | --aploc] [--flat] [--fasttrace] [--views views\powerplant_sweep.txt]
 
 cd ..\bvh
 nvcc -O2 -std=c++17 test_bvh.cpp %BVH% bvh_check.cpp -o test_bvh.exe
@@ -119,19 +119,35 @@ Core pipeline (all on `stream`, `hploc_builder.cu: build()`):
    implicit LBVH; wave-wide PLOC merges with threshold 16 and radius 8.
 4. Collapse + encode (`kernels/collapse.cuh`), one persistent kernel. 16-lane groups take
    work-slot tickets in order; each opens the largest-area child with more than `kMaxLeaf` (8)
-   triangles until it has 12 children, hands the internal children on, then packs the leaves'
-   triangles into blocks (stream IDs in shared memory, vertices loaded through L1, vertex pool
-   in registers, blocks assembled in shared memory, coalesced stores). Complets and blocks
-   share one allocator: the output is one compact run.
+   triangles until it has 12 children, stores the internal children by triangle count (fewest
+   first), hands them on, then packs the leaves' triangles into blocks, a block at a time: up to
+   16 triangles are checked together (`WindowPacker`). Complets and blocks share one allocator:
+   the output is one compact run.
+
+**Child order.** The RT core walks depth first, and a ray that starts inside several boxes seems to take
+the lowest slot first. With small children first a wrong turn is cheap: Power Plant bounce rays -16%,
+Bistro shadow rays +3.5%, other scenes about level, same tree otherwise.
+
+**Indexed input** (`build(verts, n, stream, idx)`: 3 floats per vertex, 3 indices per triangle) is the
+fastest way to run it and what `bench --qploc` uses (`--flat`: plain triangles): the packer compares
+vertex IDs, not positions. Build 4-5% faster than flat.
+
+**Refit** (`refit(verts, stream, idx)`, `kernels/refit.cuh`): same triangles, moved vertices, same tree.
+Blocks that no longer fit are repacked. About 5% slower than OptiX fast build's refit on the dragon once
+settled; the first moving frame is about 1.5x.
 
 QPLOC (`HplocOptions::qploc()`): the collapse picks the child to open by area plus its box's overlap
-with the other children (`overlapWeight` 1), not by area alone.
+with the other children (`overlapWeight` 1), not by area alone. Against OptiX fast build (10 scenes, same
+indexed input, no compaction, geomean): build -34%, camera / bounce / shadow rays -3 / -3 / -5%, tree -57%.
 
 FPLOC (`HplocOptions::fploc()`, `--fploc`): packs the triangle blocks from the Morton order first, then builds the
 tree over blocks. Each block holds up to 4 runs of triangles with their own boxes. Against QPLOC (9 scenes, geomean):
-build -22%, tree +15%, primary / bounce / shadow rays +8 / +5 / +6%. Against OptiX fast build: build -40%, tree -13%,
+(24 Dec, before QPLOC's new packer) build -22%, tree +15%, primary / bounce / shadow rays +8 / +5 / +6%. Against OptiX fast build: build -40%, tree -13%,
 primary / bounce / shadow rays -1 / +5 / +4%. For trees rebuilt every frame; flat triangle lists only, and `build()`
 waits once on the GPU for the block count.
+
+APLOC (`HplocOptions::aploc()`, `--aploc`): FPLOC whose merges may join up to 12 clusters (`kernels/aploc.cuh`).
+Slightly slower builds than FPLOC, faster bounce rays mainly on Power Plant.
 
 Passes that measured no worthwhile gain (spatial splits, pre-split, subdivision, reinsertion, size bits,
 extended Morton, SAH leaves, fill slots) were removed; they are in git history at `8c7d91d`.
@@ -151,7 +167,7 @@ geomean vs OptiX fast build (build times +-3 points run to run on this laptop):
 | 16 (earlier run) | +19.4% | -64.5% | -5.5% | -9.9% | -7.7% | |
 
 The collapse loads each stream triangle's vertices from L1 as the packing reaches it (prefetched
-when the stream is gathered). Holding the stream in registers (162 at leaf 8) or staging it in
+when the stream is gathered) and keeps a window of 16 triangles in registers. Holding the stream in registers (162 at leaf 8) or staging it in
 shared memory (40 KB per block) both cut occupancy: 13% and 40% slower builds at leaf 8.
 
 Also swept on Power Plant, San Miguel, Sponza and Dragon, none better than the defaults: H-PLOC

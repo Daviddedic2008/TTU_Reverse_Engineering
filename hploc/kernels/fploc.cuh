@@ -148,7 +148,7 @@ __global__ void __launch_bounds__(kBlock) placeKernel(const Node* meta, uint32_t
     codes[o] = __float_as_uint(b.z);
     clusters[o] = o;
 }
-__global__ void setNodesKernel(uint32_t* counters, uint32_t m) { counters[cNodes] = m; }
+__global__ void setNodesKernel(uint32_t* counters, uint32_t m) { counters[cNodes] = m; counters[cLists] = 0; }
 
 // Internal children always hold >= 2 blocks: at most m / 2 slot chains, plus the root's.
 __host__ __device__ constexpr uint32_t maxBlockSlots(uint32_t m) { return m / 2 + 1; }
@@ -290,7 +290,9 @@ __global__ void __launch_bounds__(kBlock) blockCollapseKernel(const Node* __rest
         if (active && gl == 0 && !fitsOut) atomicExch(&counters[cOverflow], 1u);
         if (isBlk && fitsOut) {
             const uint4* s = reinterpret_cast<const uint4*>(stage + (size_t)(left & ((1u << kStageBits) - 1)) * 32);
-            uint4* o = reinterpret_cast<uint4*>(out + (size_t)(first + __popc(leafMask & ((1u << gl) - 1))) * 32);
+            const uint32_t u = first + __popc(leafMask & ((1u << gl) - 1));
+            info[u] = kBlockUnit;  // for refits
+            uint4* o = reinterpret_cast<uint4*>(out + (size_t)u * 32);
             for (int h = 0; h < 8; h += 4) {
                 const uint4 x0 = __ldg(s + h), x1 = __ldg(s + h + 1), x2 = __ldg(s + h + 2), x3 = __ldg(s + h + 3);
                 o[h] = x0; o[h + 1] = x1; o[h + 2] = x2; o[h + 3] = x3;

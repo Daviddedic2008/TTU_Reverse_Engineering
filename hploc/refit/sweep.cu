@@ -1,17 +1,7 @@
 // sweep <scene> : variations of "agglomerate inside each LBVH range" against OptiX fast build's groups.
 #define ALGO_LIB
 #include "algo.cu"
-struct Cfg { int trig, target, R, metric, greedy; float aac; bool hil; int perm, cb, bits; };
-static float dist(const Nd& a, const Nd& b, int m) { const float u = uni(a.b, b.b).area(); if (m == 0) return u; if (m == 1) return u - a.b.area() - b.b.area(); if (m == 2) return u * (a.n + b.n); if (m == 3) return u * (a.n + b.n) - a.b.area() * a.n - b.b.area() * b.n; const Bx x = uni(a.b, b.b); if (m == 4) return (x.h[0] - x.l[0]) * (x.h[1] - x.l[1]) * (x.h[2] - x.l[2]); float s = 0; for (int k = 0; k < 3; ++k) { const float d = x.h[k] - x.l[k]; s += d * d; } return s; }
-static Tree hier(const std::vector<Bx>& T, const std::vector<std::pair<u64, u32>>& o, const Cfg& g) {
-    Tree t = leaves(T); t.N.reserve(2 * (size_t)t.n); auto join = [&](int a, int b) { Nd d; d.l = a; d.r = b; t.N.push_back(d); t.fix((int)t.N.size() - 1); return (int)t.N.size() - 1; };
-    auto merge = [&](std::vector<int>& C, size_t target) { while (C.size() > target) { const int m = (int)C.size(); std::vector<int> nn(m, -1), D; std::vector<float> b(m, FLT_MAX); float gb = FLT_MAX; int gi = 0, gj = 1; for (int i = 0; i < m; ++i) for (int j = i + 1; j <= std::min(m - 1, i + g.R); ++j) { const float a = dist(t.N[C[i]], t.N[C[j]], g.metric); if (a < b[i]) { b[i] = a; nn[i] = j; } if (a < b[j]) { b[j] = a; nn[j] = i; } if (a < gb) { gb = a; gi = i; gj = j; } }
-        if (g.greedy) { C[gi] = join(C[gi], C[gj]); C.erase(C.begin() + gj); continue; }
-        for (int i = 0; i < m; ++i) { const int j = nn[i]; if (nn[j] == i) { if (i < j) D.push_back(join(C[i], C[j])); } else D.push_back(C[i]); } if (D.size() == C.size()) { D[0] = join(D[0], D[1]); D.erase(D.begin() + 1); } C.swap(D); } };
-    std::function<std::vector<int>(u32, u32)> rec = [&](u32 a, u32 b) -> std::vector<int> { if (a == b) return {(int)o[a].second}; const u64 x = o[a].first ^ o[b].first; u32 s = (a + b) / 2; if (x) { int m = 63; while (!(x >> m)) --m; u32 lo = a, hi = b - 1; while (lo < hi) { const u32 mid = (lo + hi) / 2; if ((o[a].first ^ o[mid + 1].first) >> m) hi = mid; else lo = mid + 1; } s = lo; } auto l = rec(a, s); const auto r = rec(s + 1, b); l.insert(l.end(), r.begin(), r.end()); const u32 n = b - a + 1;
-        if (g.aac > 0) merge(l, (size_t)std::max(1.0f, ceilf(0.5f * powf((float)g.target, 1 - g.aac) * powf((float)n, g.aac)))); else if (l.size() > (size_t)g.trig) merge(l, g.target); return l; };
-    auto l = rec(0, t.n - 1); merge(l, 1); t.root = l[0]; return t;
-}
+#include "hier.hpp"
 int main(int ac, char** av) {
     std::vector<float> A, V; const std::string s = av[1]; if (s.substr(s.size() - 4) == ".bin") { FILE* f = fopen(av[1], "rb"); _fseeki64(f, 0, SEEK_END); A.resize(_ftelli64(f) / 4); rewind(f); fread(A.data(), 4, A.size(), f); fclose(f); } else { FILE* f = fopen(av[1], "r"); float x; while (fscanf(f, "%f", &x) == 1) A.push_back(x); fclose(f); }
     for (size_t i = 0; i + 9 <= A.size(); i += 9) { const float* p = &A[i]; const ttu::vec3 c = ttu::cross({p[3] - p[0], p[4] - p[1], p[5] - p[2]}, {p[6] - p[0], p[7] - p[1], p[8] - p[2]}); if (c.x || c.y || c.z) V.insert(V.end(), p, p + 9); }

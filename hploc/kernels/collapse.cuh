@@ -12,8 +12,8 @@ namespace ttu::hploc {
 //
 // One 16-lane group per complet, two per warp. A complet's triangle stream (its leaves' triangles
 // in slot order, <= kMaxStream) is a list of triangle IDs in shared memory, each triangle's
-// vertices loaded from L1 as the packing reaches it; the block's vertex pool
-// (<= 16) is one vertex per lane. Packing is greedy with the fit rule of buildTriangleBlock
+// vertices loaded from L1 as the packing reaches it, one triangle
+// per lane. Packing is greedy with the fit rule of buildTriangleBlock
 // (bvh/blas.cpp); each closed block is assembled in shared memory, then one atomic claims the
 // complet's run of blocks and the group copies them out with coalesced stores.
 constexpr int kGroup = 16;
@@ -147,6 +147,149 @@ __device__ __forceinline__ void widths(const uint32_t d[3], uint32_t pd, uint32_
     w = pd ? (31 - __clz(pd)) + 1 : 1;
 }
 
+#ifndef PARPACK_HASH_BITS
+#define PARPACK_HASH_BITS 16  // fewer: a test of the repeat after a wrong match
+#endif
+__device__ __forceinline__ uint32_t vertexHash(const uint32_t* p) {
+    uint32_t h = p[0] * 0x9E3779B1u + p[1] * 0x85EBCA77u + p[2] * 0xC2B2AE3Du;
+    h ^= h >> 15;
+    return h * 0x2545F491u >> (32 - PARPACK_HASH_BITS);
+}
+
+// Packs triangles P[0..T) of a 16-lane group into blocks, in order, one block per find(). The window is the 16 triangles from the block's start bs; lane
+// (t mod 16) keeps triangle t, so a new block only loads the triangles that the last one used up. Bit widths of every prefix of the window come from one parallel
+// OR scan. Shared vertices: each triangle in turn announces its corners' keys (vertex ids, or 16-bit position hashes) and pool ids, and the later ones compare; it
+// ends with the first triangle that does not fit. Hash matches are checked against the vertices; a wrong one repeats the block with whole positions. Same blocks
+// as packing one triangle at a time (Packer: collapse -14% with vertex ids, -4% with hashes). Every call is for the whole warp; `on`: my group takes part.
+template <bool kIdx>
+struct WindowPacker {
+    uint32_t t, q[9], id[3], prim, key01, key2, twin;  // my triangle; twin: equal corners (1-0, 2-0, 2-1)
+    bool fresh;
+    uint32_t anchor[3], prim0, ix, mineNew, nt, k[3], w, shift;  // the block found: nt triangles
+    __device__ __forceinline__ void begin(uint32_t bs, uint32_t gl) {
+        t = bs + ((gl - bs) & 15); prim = key01 = key2 = twin = 0; fresh = true;
+        for (uint32_t& x : q) x = 0;
+        for (uint32_t& x : id) x = 0;
+    }
+    __device__ __forceinline__ void find(bool on, uint32_t bs, uint32_t T, uint32_t gl, const uint32_t* P, const float* __restrict__ v, const uint32_t* __restrict__ vix) {
+        const uint32_t rel = (gl - bs) & 15;
+        const bool live = on && t < T;
+        if (live && fresh) {
+            prim = P[t];
+            if constexpr (kIdx) {
+                for (int c = 0; c < 3; ++c) id[c] = __ldg(vix + 3 * (size_t)prim + c);
+                for (int c = 0; c < 3; ++c) for (int x = 0; x < 3; ++x) q[3 * c + x] = __float_as_uint(__ldg(v + 3 * (size_t)id[c] + x));
+            } else {
+                for (int k = 0; k < 9; ++k) q[k] = __float_as_uint(__ldg(v + 9 * (size_t)prim + k));
+                key01 = vertexHash(q) | vertexHash(q + 3) << 16; key2 = vertexHash(q + 6);
+            }
+            auto same = [&](int a, int b) { return kIdx ? id[a] == id[b] : q[3 * a] == q[3 * b] && q[3 * a + 1] == q[3 * b + 1] && q[3 * a + 2] == q[3 * b + 2]; };
+            twin = (uint32_t)same(1, 0) | (uint32_t)same(2, 0) << 1 | (uint32_t)same(2, 1) << 2;
+        }
+        // widths of the block if it ended with my triangle
+        uint32_t d[3], pd;
+        for (int x = 0; x < 3; ++x) { anchor[x] = gShfl(q[x], bs & 15); d[x] = live ? (q[x] ^ anchor[x]) | (q[3 + x] ^ anchor[x]) | (q[6 + x] ^ anchor[x]) : 0; }
+        prim0 = gShfl(prim, bs & 15);
+        pd = live ? prim ^ prim0 : 0;
+                for (int o = 1; o < kGroup; o <<= 1) {
+            for (int x = 0; x < 3; ++x) { const uint32_t y = gShfl(d[x], (gl - o) & 15); if (rel >= (uint32_t)o) d[x] |= y; }
+            const uint32_t y = gShfl(pd, (gl - o) & 15);
+            if (rel >= (uint32_t)o) pd |= y;
+        }
+                        widths(d, pd, shift, k, w);
+        const uint32_t ksum = k[0] + k[1] + k[2], triBits = 2 + rel * (kTriEntryBits + w);
+        // shared vertices and the block's end
+        ix = 0; mineNew = 0; nt = 0;  // my corners' pool ids; which of them are new vertices; triangles in the block
+        uint32_t hit[3];                       // per corner, its first match in an earlier triangle: pool id | triangle << 4 | corner << 8, or kInvalid
+        const uint32_t tw = rel ? twin : 0;    // (a block's first triangle always stores three vertices)
+        for (bool exact = false;; exact = true) {
+            bool run = on;
+            uint32_t np = 0;
+            nt = 0;
+            for (int c = 0; c < 3; ++c) hit[c] = kInvalid;
+            for (uint32_t j = 0; j < (uint32_t)kGroup; ++j) {
+                const int src = (bs + j) & 15;
+                // the announcing triangle: key2 | pool ids << 16 | new vertices << 28 | fits << 30
+                const bool n0 = hit[0] == kInvalid, n1 = hit[1] == kInvalid && !(tw & 1), n2 = hit[2] == kInvalid && !(tw & 6);
+                const uint32_t i0 = n0 ? np : hit[0] & 15, i1 = n1 ? np + n0 : hit[1] != kInvalid ? hit[1] & 15 : i0;
+                const uint32_t i2 = n2 ? np + n0 + n1 : hit[2] != kInvalid ? hit[2] & 15 : tw & 2 ? i0 : i1, add = (uint32_t)n0 + n1 + n2, all = np + add;
+                const bool me = run && live && rel == j;
+                if (me) { ix = (i0 & 15) | (i1 & 15) << 4 | (i2 & 15) << 8; mineNew = (uint32_t)n0 | (uint32_t)n1 << 1 | (uint32_t)n2 << 2; }
+                uint32_t info = me ? key2 | ix << 16 | add << 28 | (uint32_t)(all <= (uint32_t)kGroup && (all - 1) * ksum + triBits <= 864) << 30 : 0;
+                info = gShfl(info, src);
+                run = run && (info >> 30 & 1);
+                if (run) { np += info >> 28 & 3; nt = j + 1; }
+                if (!__any_sync(kFull, run)) break;
+                const bool open = run && live && rel > j;
+                const uint32_t r0 = (info >> 16 & 15) | j << 4, r1 = (info >> 20 & 15) | j << 4 | 1 << 8, r2 = (info >> 24 & 15) | j << 4 | 2 << 8;
+                auto take = [&](int c, bool e0, bool e1, bool e2) { if (open && hit[c] == kInvalid && (e0 || e1 || e2)) hit[c] = e0 ? r0 : e1 ? r1 : r2; };
+                if constexpr (kIdx) {
+                    const uint32_t y0 = gShfl(id[0], src), y1 = gShfl(id[1], src), y2 = gShfl(id[2], src);
+                    for (int c = 0; c < 3; ++c) take(c, id[c] == y0, id[c] == y1, id[c] == y2);
+                } else if (!exact) {
+                    const uint32_t y01 = gShfl(key01, src), y0 = y01 & 0xffff, y1 = y01 >> 16, y2 = info & 0xffff, m0 = key01 & 0xffff, m1 = key01 >> 16;
+                    take(0, m0 == y0, m0 == y1, m0 == y2); take(1, m1 == y0, m1 == y1, m1 == y2); take(2, key2 == y0, key2 == y1, key2 == y2);
+                } else {
+                    uint32_t eq = 0;  // bit 3 c + s: my corner c is its corner s
+                    for (int s = 0; s < 3; ++s) {
+                        uint32_t y[3];
+                        for (int x = 0; x < 3; ++x) y[x] = gShfl(q[3 * s + x], src);
+                        for (int c = 0; c < 3; ++c) eq |= (uint32_t)(q[3 * c] == y[0] && q[3 * c + 1] == y[1] && q[3 * c + 2] == y[2]) << (3 * c + s);
+                    }
+                    for (int c = 0; c < 3; ++c) take(c, eq >> (3 * c) & 1, eq >> (3 * c + 1) & 1, eq >> (3 * c + 2) & 1);
+                }
+            }
+            if (kIdx || exact) break;
+            bool wrong = false;
+            if (on && rel < nt)
+                for (int c = 0; c < 3; ++c)
+                    if (hit[c] != kInvalid) {
+                        const float* o = v + 9 * (size_t)P[bs + (hit[c] >> 4 & 15)] + 3 * (hit[c] >> 8);
+                        wrong |= ((q[3 * c] ^ __float_as_uint(__ldg(o))) | (q[3 * c + 1] ^ __float_as_uint(__ldg(o + 1))) | (q[3 * c + 2] ^ __float_as_uint(__ldg(o + 2)))) != 0;
+                    }
+            if (!__any_sync(kFull, wrong)) break;
+        }
+    }
+    __device__ __forceinline__ void write(bool go, uint32_t* buf, uint32_t bs, uint32_t gl, uint32_t cls) {  // buf: 32 shared words
+        const uint32_t rel = (gl - bs) & 15;
+        const uint32_t head = gShfl((k[0] - 1) | (k[1] - 1) << 5 | (k[2] - 1) << 10 | (w - 1) << 15 | shift << 24, (bs + nt - 1) & 15);  // widths of the whole block
+        if (go) { buf[gl] = 0; buf[gl + 16] = 0; }
+        __syncwarp();
+        if (go && rel < nt) {
+            const uint32_t kx = (head & 31) + 1, ky = (head >> 5 & 31) + 1, kz = (head >> 10 & 31) + 1, bw = (head >> 15 & 31) + 1, sh = head >> 24 & 31;
+            for (int c = 0; c < 3; ++c) {
+                const uint32_t pid = ix >> (4 * c) & 15;
+                if (!(mineNew >> c & 1) || !pid) continue;
+                auto low = [&](uint32_t x, uint32_t b) { return b < 32 ? x & ((1u << b) - 1) : x; };
+                const uint32_t zv = low(q[3 * c + 2] >> sh, kz), s = kx + ky;  // the vertex as 96 bits, then shifted into 4 words
+                const uint64_t xy = low(q[3 * c] >> sh, kx) | (uint64_t)low(q[3 * c + 1] >> sh, ky) << kx, lo = s < 64 ? xy | (uint64_t)zv << s : xy;
+                const uint32_t v0 = (uint32_t)lo, v1 = (uint32_t)(lo >> 32), v2 = s >= 64 ? zv : s > 32 ? zv >> (64 - s) : 0;
+                const uint32_t bit = 96 + (pid - 1) * (s + kz), i = bit >> 5, r = bit & 31;
+                const uint32_t o1 = __funnelshift_l(v0, v1, r), o2 = __funnelshift_l(v1, v2, r), o3 = __funnelshift_l(v2, 0, r);
+                atomicOr(&buf[i], v0 << r);
+                if (o1) atomicOr(&buf[i + 1], o1);
+                if (o2) atomicOr(&buf[i + 2], o2);
+                if (o3) atomicOr(&buf[i + 3], o3);
+            }
+            if (rel) {
+                orBitsShared(buf, 96 + kPayloadTriTop - kTriEntryBits * rel, kTriEntryBits, (ix & 15) << kTriI0Shift | (ix >> 4 & 15) << kTriI1Shift | (ix >> 8 & 15) << kTriI2Shift);
+                orBitsShared(buf, 96 + kPayloadTriTop - kTriEntryBits * (nt - 1) - rel * bw, bw, prim);
+            }
+        }
+        __syncwarp();
+        if (go) {
+            if (gl < 3) buf[gl] = gl == 0 ? anchor[0] : gl == 1 ? anchor[1] : anchor[2];
+            if (gl == 14) buf[30] = (prim0 & ((1u << 29) - 1)) | cls << 29;
+            if (gl == 15) buf[31] = head | (nt - 1) << 20 | kLeafModeTriangles << 29;
+        }
+        __syncwarp();
+    }
+    __device__ __forceinline__ void next(uint32_t bs, uint32_t gl) {  // the block from bs is done
+        fresh = ((gl - bs) & 15) < nt;
+        if (fresh) t += kGroup;
+    }
+};
+
 // Persistent kernel: each 16-lane group takes work-slot tickets in order (paper 3.4) and polls
 // its slot. An item is (binary node, complet index). The group picks the complet's children,
 // gives each internal child a complet index (contiguous: the child group) and a work slot (the
@@ -212,7 +355,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         }
 
         // ---- the complet's children: lane s < numKids holds child s (| kLeafBit for a leaf)
-        uint32_t kid = 0, numKids = 0;
+        uint32_t kid = 0, numKids = 0, kc = 0;  // kc: triangles under the child
         {  // greedy: open the largest-area internal child until there are 12
             // Children over kMaxLeaf triangles can be opened.
             float ar = -1.0f;  // area if the child can be opened, else -1
@@ -223,7 +366,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 ar = -1.0f;
                 const Node& nd = nodes[x];
                 if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
-                if (x >= n && cnt[x] > kMaxLeaf) ar = halfArea(nd.lo, nd.hi);
+                kc = x < n ? 1 : cnt[x];
+                if (kc > kMaxLeaf) ar = halfArea(nd.lo, nd.hi);
                 else kid |= kLeafBit;
             };
             const uint2 lr0 = active ? childrenOf(nodes, bin) : make_uint2(0, 0);
@@ -269,6 +413,17 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         const bool isInt = active && gl < numKids && !(kid & kLeafBit);
         const uint32_t intMask = gBallot(isInt);
         const uint32_t nInt = __popc(intMask);
+        // Internal children by triangle count, fewest first. The RT core walks depth first and, when a ray starts inside several boxes, seems to take the lowest slot
+        // first: a wrong turn then costs little, and a big subtree is met with a hit already found (Power Plant bounce rays -16%, other scenes unchanged).
+        {
+            const uint32_t key = isInt ? kc << 4 | gl : kInvalid;
+            uint32_t rank = 0;
+            for (int o = 1; o < kGroup; ++o) rank += __shfl_xor_sync(kFull, key, o, kGroup) < key;
+            if (isInt) SW[rank] = kid;
+            __syncwarp();
+            if (isInt) kid = SW[__popc(intMask & ((1u << gl) - 1))];
+            __syncwarp();
+        }
         uint32_t base = 0, extra = 0;
         if (active && gl == 0 && nInt) {
             base = atomicAdd(&counters[cAlloc], nInt);
@@ -349,150 +504,48 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 }
             }
         }
-        // Stream triangle t (uniform across the group): its 9 vertex words and its prim, loaded
-        // when the packing reaches it (L1 hits, after the prefetch above). Holding the stream in
-        // registers instead costs 9 per triangle (162 at leaf limit 8) and staging it in shared
-        // memory 36 B per triangle per group (40 KB per block at 8): both cut occupancy, and
-        // measured 13% / 40% slower builds than this.
-        auto streamTri = [&](uint32_t t, bool live, uint32_t q[9]) -> uint32_t {
-            const uint32_t e = live ? P[t] : 0u;
-            if constexpr (kIdx) {
-                for (int c = 0; c < 3; ++c) {
-                    const float* src = v + 3 * (size_t)(live ? __ldg(vix + 3 * (size_t)e + c) : 0u);
-                    for (int a = 0; a < 3; ++a) q[3 * c + a] = live ? __float_as_uint(__ldg(src + a)) : 0u;
-                }
-            } else {
-                const float* src = v + 9 * (size_t)e;
-                for (int k = 0; k < 9; ++k) q[k] = live ? __float_as_uint(__ldg(src + k)) : 0u;
-            }
-            return e;
-        };
-        const uint32_t Tmax = max(T, __shfl_xor_sync(kFull, T, 16));
-
-        // Writes the group's current block (triangles bstart..bend of the stream) into buf, a
-        // 32-word shared buffer. Called by the whole warp; only groups with `go` write.
-        uint32_t ti[kSlots] = {};  // pool indices of my stream triangles in their block
-        Packer pk = {};
-        auto assemble = [&](bool go, uint32_t* buf, uint32_t bstart, uint32_t bend) {
-            if (go) { buf[gl] = 0; buf[gl + 16] = 0; }
-            __syncwarp();
-            uint32_t shift = 0, k[3] = {1, 1, 1}, w = 1;
-            if (go) {
-                widths(pk.diff, pk.primDiff, shift, k, w);
-                const uint32_t ksum = k[0] + k[1] + k[2];
-                if (gl >= 1 && gl < pk.np) {  // my pool vertex
-                    uint32_t bit = 96 + (gl - 1) * ksum;
-                    for (int a = 0; a < 3; ++a) { orBitsShared(buf, bit, k[a], pk.pool[a] >> shift); bit += k[a]; }
-                }
-                const uint32_t primTop = kPayloadTriTop - kTriEntryBits * (pk.nt - 1);
-#pragma unroll
-                for (int s = 0; s < kSlots; ++s) {  // my stream triangle in this block (at most one)
-                    const uint32_t pos = gl + kGroup * s;
-                    if (pos > bstart && pos <= bend) {
-                        const uint32_t tb = pos - bstart;
-                        const uint32_t entry = (ti[s] & 15) << kTriI0Shift | ((ti[s] >> 4) & 15) << kTriI1Shift |
-                                               ((ti[s] >> 8) & 15) << kTriI2Shift;
-                        orBitsShared(buf, 96 + kPayloadTriTop - kTriEntryBits * tb, kTriEntryBits, entry);
-                        orBitsShared(buf, 96 + primTop - tb * w, w, P[pos]);
-                    }
-                }
-            }
-            __syncwarp();
-            if (go) {
-                if (gl < 3) buf[gl] = gl == 0 ? pk.anchor[0] : gl == 1 ? pk.anchor[1] : pk.anchor[2];
-                if (gl == 14) buf[30] = (pk.prim0 & ((1u << 29) - 1)) | cls << 29;
-                if (gl == 15)
-                    buf[31] = (k[0] - 1) | (k[1] - 1) << 5 | (k[2] - 1) << 10 | (w - 1) << 15 | (pk.nt - 1) << 20 |
-                              shift << 24 | kLeafModeTriangles << 29;
-            }
-            __syncwarp();
-        };
-
-        // Greedy packing in stream order; each closed block is assembled into shared staging.
+        // Packing, a block at a time (WindowPacker).
         Starts starts;
         starts.clear();
-        uint32_t blk = 0, bstart = 0;
-        bool overflow = false;  // more blocks than the staging holds: rebuilt below instead
-#pragma unroll
-        for (int s = 0; s < kSlots; ++s) {
-            for (uint32_t j = 0; j < (uint32_t)kGroup; ++j) {
-                const uint32_t t = kGroup * s + j;
-                if (t >= Tmax) break;
-                uint32_t q[9];
-                const bool live = t < T;
-                const uint32_t prim = streamTri(t, live, q);
-                uint32_t np2, d[3];
-                bool full;
-                const uint32_t ix = pk.dedup(q, gl, np2, d, full);
-                bool fits = live && t > 0 && pk.nt < 16 && !full;
-                if (fits) {
-                    const uint32_t pd = pk.primDiff | (prim ^ pk.prim0);
-                    uint32_t shift, k[3], w;
-                    widths(d, pd, shift, k, w);
-                    fits = (np2 - 1) * (k[0] + k[1] + k[2]) + 2 + pk.nt * (kTriEntryBits + w) <= 864;
-                    if (fits) {
-                        pk.np = np2; pk.nt += 1; pk.primDiff = pd;
-                        for (int a = 0; a < 3; ++a) pk.diff[a] = d[a];
-                        if (gl == j) ti[s] = ix;
-                    }
+        uint32_t tail = 0, numBlocks = 0, first = 0;
+        bool overflow = false, fitsOut = false;  // overflow: more blocks than the staging holds; pass 1 packs those from `tail` on
+        uint32_t* blocksOut = out;
+        WindowPacker<kIdx> pk;
+        for (int pass = 0; pass < 2; ++pass) {
+            bool on = pass == 0 ? T > 0 : overflow && fitsOut;
+            uint32_t bs = pass == 0 ? 0 : tail, blk = pass == 0 ? 0 : kStage;
+            pk.begin(bs, gl);
+            while (__any_sync(kFull, on)) {
+                pk.find(on, bs, T, gl, P, v, vix);
+                // write the block
+                const bool go = on && (pass == 1 || blk < (uint32_t)kStage);
+                if (__any_sync(kFull, go)) {
+                    uint32_t* buf = pass == 1 ? SW : sBlk[grp][blk < (uint32_t)kStage ? blk : 0];
+                    pk.write(go, buf, bs, gl, cls);
+                    if (go && pass == 1) { blocksOut[blk * 32 + gl] = SW[gl]; blocksOut[blk * 32 + gl + 16] = SW[gl + 16]; }
+                    __syncwarp();
                 }
-                const bool closes = live && !fits && t > 0;  // the block before t is complete
-                if (__any_sync(kFull, closes && blk < kStage)) {
-                    assemble(closes && blk < kStage, sBlk[grp][blk < kStage ? blk : 0], bstart, t - 1);
+                if (on) {
+                    if (pass == 0) starts.set(bs);
+                    pk.next(bs, gl);
+                    bs += pk.nt; ++blk;
+                    on = bs < T;
+                    if (pass == 0 && on && blk == (uint32_t)kStage) { overflow = true; tail = bs; }
                 }
-                if (closes) { overflow |= blk >= kStage; ++blk; }
-                if (live && !fits) { starts.set(t); pk.start(q, prim, gl); bstart = t; }
             }
-        }
-        const bool last = T > 0;  // the final block
-        if (__any_sync(kFull, last && blk < kStage)) assemble(last && blk < kStage, sBlk[grp][blk < kStage ? blk : 0], bstart, T - 1);
-        if (last) { overflow |= blk >= kStage; ++blk; }
-
-        // Claim this complet's blocks (from the shared allocator: right after whatever came last).
-        const uint32_t numBlocks = starts.count();
-        uint32_t first = 0;
-        if (gl == 0 && numBlocks) {
-            first = atomicAdd(&counters[cAlloc], numBlocks);
-            atomicAdd(&counters[cBlocks], numBlocks);
-        }
-        first = gShfl(first, 0);
-        uint32_t* blocksOut = out + (size_t)first * 32;
-        const bool fitsOut = (uint64_t)first + numBlocks <= capUnits && c < capUnits;  // else: count only
-        if (active && gl == 0 && !fitsOut) atomicExch(&counters[cOverflow], 1u);
-        if (!overflow && fitsOut) {
-            for (uint32_t b2 = 0; b2 < numBlocks; ++b2) {
-                blocksOut[b2 * 32 + gl] = sBlk[grp][b2][gl];
-                blocksOut[b2 * 32 + gl + 16] = sBlk[grp][b2][gl + 16];
+            if (pass == 1) break;
+            // Claim this complet's blocks (from the shared allocator: right after whatever came last) and copy the staged ones.
+            numBlocks = starts.count();
+            if (gl == 0 && numBlocks) { first = atomicAdd(&counters[cAlloc], numBlocks); atomicAdd(&counters[cBlocks], numBlocks); }
+            first = gShfl(first, 0);
+            blocksOut = out + (size_t)first * 32;
+            fitsOut = (uint64_t)first + numBlocks <= capUnits && c < capUnits;  // else: count only
+            if (active && gl == 0 && !fitsOut) atomicExch(&counters[cOverflow], 1u);
+            if (fitsOut) {
+                for (uint32_t b = gl; b < numBlocks; b += kGroup) info[first + b] = kBlockUnit;  // for refits
+                for (uint32_t b2 = 0; b2 < min(numBlocks, (uint32_t)kStage); ++b2) { blocksOut[b2 * 32 + gl] = sBlk[grp][b2][gl]; blocksOut[b2 * 32 + gl + 16] = sBlk[grp][b2][gl + 16]; }
             }
-        }
-        __syncwarp();
-        if (__any_sync(kFull, overflow && fitsOut)) {  // rare: replay the packing with the starts known
-            uint32_t bs = 0, bi = 0;
-            for (uint32_t t = 0; t < Tmax; ++t) {
-                uint32_t q[9];
-                const uint32_t sl = t >> 4, src = t & 15;
-                const bool live = overflow && fitsOut && t < T;
-                const uint32_t prim = streamTri(t, t < T, q);
-                const bool isStart = live && starts.test(t);
-                uint32_t np2, d[3];
-                bool full;
-                const uint32_t ix = pk.dedup(q, gl, np2, d, full);
-                if (live && !isStart) {
-                    pk.np = np2; pk.nt += 1; pk.primDiff |= prim ^ pk.prim0;
-                    for (int a = 0; a < 3; ++a) pk.diff[a] = d[a];
-                }
-                if (isStart) { pk.start(q, prim, gl); bs = t; }
-                if (gl == src) for (int s = 0; s < kSlots; ++s) if ((uint32_t)s == sl) ti[s] = ix;
-                const bool close = live && (t + 1 == T || starts.test(t + 1));
-                if (!__any_sync(kFull, close)) continue;
-                assemble(close, SW, bs, t);
-                if (close) {
-                    blocksOut[bi * 32 + gl] = SW[gl];
-                    blocksOut[bi * 32 + gl + 16] = SW[gl + 16];
-                    ++bi;
-                }
-                __syncwarp();
-            }
+            __syncwarp();
         }
 
         // The complet: lane s < 12 makes child record s.

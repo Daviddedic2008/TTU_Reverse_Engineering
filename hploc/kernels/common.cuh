@@ -41,11 +41,14 @@ constexpr int kHplocBlock = 32;
 // (internal children always have more), so at most n / (kMaxLeaf + 1) chains, plus the root's.
 __host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
 constexpr uint32_t kLeafBit = 0x80000000u;
+constexpr uint32_t kBlockUnit = 0xfffffffeu;  // info[] of a triangle block (a complet's: parent | slot << 28, root kInvalid)
 constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
 
 // Counter slots in counters_. cAlloc: 128-byte units handed out (complets
 // and blocks, root complet = unit 0).
-enum { cBounds = 0, cNodes = 6, cAlloc, cSlots, cPrimsDone, cTicket, cBlocks, cOverflow, cStage, cCount };
+enum { cBounds = 0, cNodes = 6, cAlloc, cSlots, cPrimsDone, cTicket, cBlocks, cOverflow, cStage,
+       cStarts, cChunk, cRefitTicket, cRepack, cRepackTicket,  // refit
+       cLists, cCount };  // APLOC
 
 // Binary node, 32 bytes. Leaves are nodes 0..n-1 (node index = left = triangle ID, right =
 // kInvalid); internal nodes are n.. in creation order.

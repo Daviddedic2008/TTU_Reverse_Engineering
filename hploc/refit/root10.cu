@@ -1,0 +1,28 @@
+// exact: random scenes; how many of them our model reproduces completely, for many variants of the small details.
+#define ALGO_LIB
+#include "algo.cu"
+#include "hier.hpp"
+#include <unordered_map>
+#include <map>
+#include <array>
+#include <random>
+struct Sc { std::vector<float> V; std::vector<Bx> T; std::vector<Set> S; std::vector<std::pair<u64, u32>> o; Wide W; };
+static std::vector<Sc> scenes(int count, int n, int base = 7) { std::vector<Sc> r(count); for (int seed = 0; seed < count; ++seed) { Sc& s = r[seed]; std::mt19937 g(seed + base); std::uniform_real_distribution<float> U(0, 1); const float sz = 0.3f / cbrtf((float)n); for (int i = 0; i < n; ++i) { const float p[3] = {U(g), U(g), U(g)}; for (int v = 0; v < 9; ++v) s.V.push_back(p[v % 3] + sz * (U(g) - 0.5f)); }
+        s.T.resize(n); for (int i = 0; i < n; ++i) for (int c = 0; c < 9; ++c) { s.T[i].l[c % 3] = std::min(s.T[i].l[c % 3], s.V[9 * i + c]); s.T[i].h[c % 3] = std::max(s.T[i].h[c % 3], s.V[9 * i + c]); } s.S = optixSets(s.V, OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, &s.W); setGrid(s.T); s.o = keys(s.T, 21, 6); } return r; }
+static void rateModel(const char* nm, std::vector<Sc>& C) { int perfect = 0, whole = 0; long long miss = 0, tot = 0, sh = 0, so = 0, nn = 0, no = 0; for (auto& s : C) { Tree t = fastBuildModel(s.T); const auto x = t.sets(); int m = 0; for (auto& q : s.S) if (q.n >= 2) { ++tot; m += !x.count(q.h); } perfect += !m; miss += m; const WCheck c = compareWide(s.S, s.W, t); whole += c.same(); sh += c.shared; so += c.sharedOk; nn += c.nodes; no += c.nodesOk; } printf("%-30s perfect scenes %d of %zu, groups missed %lld of %lld, identical wide trees %d, wide nodes %lld same %lld, shared %lld same %lld\n", nm, perfect, C.size(), miss, tot, whole, nn, no, sh, so); fflush(stdout); }
+static void rate(const char* nm, std::vector<Sc>& C, const Cfg& g) { int perfect = 0, miss = 0, tot = 0; for (auto& s : C) { setGrid(s.T); const auto x = hier(s.T, s.o, g).sets(); int m = 0; for (auto& q : s.S) if (q.n >= 2) { ++tot; m += !x.count(q.h); } perfect += !m; miss += m; } printf("%-46s perfect scenes %d of %zu, groups missed %d of %d\n", nm, perfect, C.size(), miss, tot); fflush(stdout); }
+#ifndef EXACT_LIB
+
+struct Vr { const char* nm; int kids, stop, leafMax, small, rootLeafMax, look2; float eps; };
+struct It { int x, d; }; typedef std::array<float, 5> K5;
+static int opn(Tree& t, const std::vector<K5>& K, int v, It* k, int maxK, bool all, int stop) { const Nd& d = t.N[v]; int c = 2; k[0] = {d.l, 1}; k[1] = {d.r, 1}; while (c < maxK) { int b = -1; float bk = 0; for (int i = 0; i < c; ++i) { if (t.N[k[i].x].l < 0 || (!all && k[i].d >= 5)) continue; const float s = all ? 0 : K[k[i].x][4 - std::min(4, k[i].d)]; if (b < 0 || s > bk || (s == bk && k[i].d < k[b].d)) { b = i; bk = s; } } if (b < 0 || (stop && !all && bk <= 0)) break; const It x = k[b]; k[b] = {t.N[x.x].l, x.d + 1}; k[c++] = {t.N[x.x].r, x.d + 1}; } return c; }
+static bool fits(Tree& t, const std::vector<int>& ord, const Vr& V, const std::unordered_set<int>& A) { const size_t m = t.N.size(); std::vector<float> C(m); std::vector<K5> K(m); It k[40];
+    for (size_t z = ord.size(); z--;) { const int v = ord[z]; const Nd& d = t.N[v]; const float a = d.b.area(), lc = (int)d.n <= V.leafMax ? 0.125f * a * d.n : FLT_MAX; if (d.l < 0) { C[v] = lc; K[v].fill(-FLT_MAX); continue; } C[v] = lc; if (d.n > 8 || (int)d.n > V.leafMax) { float s = 0; const int c = opn(t, K, v, k, V.kids, (int)d.n <= V.small, V.stop); for (int i = 0; i < c; ++i) s += C[k[i].x]; C[v] = std::min(lc, s + a); if (V.look2 == 1 && d.n > 16) C[v] = s + a; }
+        K[v][0] = C[v] - C[d.l] - C[d.r]; for (int i = 1; i < 5; ++i) K[v][i] = std::max(K[v][0], std::max(K[d.l][i - 1], K[d.r][i - 1])); }
+    const int c = opn(t, K, t.root, k, 12, false, 0); if (c != (int)A.size()) return false; for (int i = 0; i < c; ++i) if (!A.count(k[i].x)) return false; return true; }
+int main() {
+    CK(cudaFree(0)); OX(optixInit()); OptixDeviceContextOptions co{}; OX(optixDeviceContextCreate(0, &co, &ctx)); std::vector<Vr> V = {{"known rule", 12, 0, 16, 12}}; for (int q : {6, 8, 9, 10, 11, 13, 14, 16, 24, 32}) V.push_back({"children", q, 0, 16, 12}); V.push_back({"stop at no gain", 12, 1, 16, 12}); for (int q : {4, 6, 7, 8, 10, 12, 14, 15, 17, 20, 24, 32, 64}) V.push_back({"leaf limit", 12, 0, q, 12}); for (int q : {8, 14, 16, 20, 24, 32}) V.push_back({"all singles up to", 12, 0, 16, q});
+    std::vector<std::vector<int>> R(V.size()); std::vector<int> N; for (int n : {193, 300, 420, 1000, 2500, 5000}) { auto F = scenes(n < 1000 ? 200 : 60, n, 444000 + 7 * n); std::vector<int> r(V.size(), 0); int cnt = 0; for (auto& s : F) { Tree t = fastBuildModel(s.T); t.sets(); std::vector<int> ord, st = {t.root}; while (!st.empty()) { int v = st.back(); st.pop_back(); ord.push_back(v); if (t.N[v].l >= 0) { st.push_back(t.N[v].l); st.push_back(t.N[v].r); } } std::unordered_map<u64, int> at; for (int i = 0; i < (int)t.N.size(); ++i) at[t.N[i].h] = i; std::unordered_set<int> A; bool lost = false; for (size_t i = 1; i < s.W.par.size(); ++i) if (!s.W.par[i]) { auto f = at.find(s.S[i - 1].h); if (f == at.end()) lost = true; else A.insert(f->second); } if (lost) continue; ++cnt; for (size_t y = 0; y < V.size(); ++y) r[y] += fits(t, ord, V[y], A); } N.push_back(cnt); for (size_t y = 0; y < V.size(); ++y) R[y].push_back(r[y]); }
+    printf("%-24s", "roots right, of"); for (int c : N) printf(" %5d", c); puts(""); for (size_t y = 0; y < V.size(); ++y) { printf("%-18s %2d/%2d", V[y].nm, V[y].leafMax != 16 ? V[y].leafMax : V[y].small != 12 ? V[y].small : V[y].kids, 0); for (int c : R[y]) printf(" %5d", c); puts(""); }
+}
+#endif
