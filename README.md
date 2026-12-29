@@ -6,7 +6,7 @@ trees on the RT core. This branch holds only what that benchmark needs. `KEPT.md
 ## Needs
 
 - An Ada GPU (SM 8.9: RTX 40 series, RTX 6000 Ada, L40). The tree format and the trace kernel are for this generation only.
-- A driver that supports OptiX 9.1, CUDA 12.x with `nvcc`, a C++17 compiler, Python 3.8+ (no packages), `git`.
+- A driver that supports OptiX 9.0 (Linux: 570 or newer), CUDA 12.x with `nvcc`, a C++17 compiler, Python 3.8+ (no packages), `git`.
 - About 1.6 GB of disk and 6 GB of GPU memory. Downloads: about 790 MB.
 
 ## Run (Linux)
@@ -34,7 +34,7 @@ with different ray counts should not be compared with each other.
 Same, but compile with:
 
 ```
-git clone --depth 1 -b v9.1.0 https://github.com/NVIDIA/optix-dev.git
+git clone --depth 1 -b v9.0.0 https://github.com/NVIDIA/optix-dev.git
 nvcc -O3 -std=c++17 -arch=sm_89 -Ioptix-dev/include bench.cu builder/qploc.cu -o bench.exe -lcuda -ladvapi32
 ```
 
