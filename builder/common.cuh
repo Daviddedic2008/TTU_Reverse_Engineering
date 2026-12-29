@@ -1,0 +1,90 @@
+#pragma once
+// Shared by every kernel of the H-PLOC builder: constants, the binary node, the counter slots,
+// small math. Included only by hploc_builder.cu (one translation unit).
+#include <cfloat>
+#include <cstdint>
+
+#include "blas.hpp"
+
+namespace ttu::hploc {
+
+using namespace ttu::layout;
+
+constexpr uint32_t kInvalid = 0xffffffffu;
+constexpr uint64_t kInvalid64 = ~0ull;
+constexpr uint32_t kFull = 0xffffffffu;
+constexpr uint32_t kThreshold = 16;  // merge threshold: half the warp (paper 3.2)
+constexpr int kRadius = 8;           // nearest-neighbour search radius (paper 4; 16 measured no better)
+// Triangles per wide-tree leaf, the main quality / build-time knob: 8 is the measured sweet spot. At most 12: a block always holds >= 2 triangles, so
+// 12 triangles span <= 7 blocks, the most a child record can encode.
+constexpr uint32_t kMaxLeaf = 8;
+constexpr int kWide = 12;            // children per complet
+constexpr int kMortonBits = 32;      // 10 per axis + 2 for the longest sides (mortonCode); equal codes keep index order (stable sort). 60 bits: build +13 to +35%
+constexpr int kBlock = 128;
+// H-PLOC runs one warp per block: its warps share nothing, and a block's registers stay held until its
+// slowest warp ends. Measured H-PLOC stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
+// (64 threads: -4.0 / -2.9 / +0.3%; 64 held to 18 blocks per SM: slower).
+constexpr int kHplocBlock = 32;
+// Work slots the collapse can use: each slot chain ends in its own complet with > kMaxLeaf triangles
+// (internal children always have more), so at most n / (kMaxLeaf + 1) chains, plus the root's.
+__host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
+constexpr uint32_t kLeafBit = 0x80000000u;
+constexpr uint32_t kBlockUnit = 0xfffffffeu;  // info[] of a triangle block (a complet's: parent | slot << 28, root kInvalid)
+constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
+
+// Counter slots in counters_. cAlloc: 128-byte units handed out (complets
+// and blocks, root complet = unit 0). The busy ones each have a 128-byte line of their own: one line takes 1.7 billion atomics/s on the RTX 4050.
+enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cTicket = 160, cOverflow = 224, cShards = 256 };
+// QPLOC's busiest counters are split, one 128-byte line per kBlocksPerShard running collapse blocks from cShards on: one on the RTX 4050 (140 blocks), more on bigger cards.
+// sDone: triangles in finished leaves; sBlocks: blocks written. Only the sum over the shards counts. They only grow, so a sum read while others still add is
+// never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: H-PLOC +7% to +33%.)
+constexpr int kBlocksPerShard = 160;
+enum { sDone = 0, sBlocks, sCount };
+__host__ __device__ constexpr uint32_t shardAt(uint32_t s) { return cShards + 32 * s; }
+__device__ __forceinline__ uint32_t myShard(uint32_t shards) {
+    uint32_t sm;
+    asm volatile("mov.u32 %0, %%smid;" : "=r"(sm));
+    return sm % shards;
+}
+
+// Binary node, 32 bytes. Leaves are nodes 0..n-1 (node index = left = triangle ID, right =
+// kInvalid); internal nodes are n.. in creation order.
+struct Node {
+    float lo[3], hi[3];
+    uint32_t left, right;
+};
+
+__device__ __forceinline__ uint32_t orderedBits(float f) {
+    const uint32_t u = __float_as_uint(f);
+    return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+__device__ __forceinline__ float fromOrdered(uint32_t u) {
+    return __uint_as_float((u & 0x80000000u) ? (u & 0x7fffffffu) : ~u);
+}
+__device__ __forceinline__ float halfArea(const float lo[3], const float hi[3]) {
+    const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
+    return dx * dy + dy * dz + dz * dx;
+}
+__device__ __forceinline__ uint32_t spread10(uint32_t v) {  // 10 bits -> every third of 30
+    v = (v * 0x00010001u) & 0xFF0000FFu;
+    v = (v * 0x00000101u) & 0x0F00F00Fu;
+    v = (v * 0x00000011u) & 0xC30C30C3u;
+    v = (v * 0x00000005u) & 0x49249249u;
+    return v;
+}
+__device__ __forceinline__ uint2 childrenOf(const Node* nodes, uint32_t v) {  // (left, right)
+    return *reinterpret_cast<const uint2*>(reinterpret_cast<const char*>(nodes + v) + 24);
+}
+__device__ __forceinline__ void storeNode(Node* nodes, uint32_t i, const float lo[3], const float hi[3], uint32_t left) {
+    float4* dst = reinterpret_cast<float4*>(nodes + i);
+    dst[0] = make_float4(lo[0], lo[1], lo[2], hi[0]);
+    dst[1] = make_float4(hi[1], hi[2], __uint_as_float(left), __uint_as_float(kInvalid));
+}
+__device__ __forceinline__ void triBox(const float* t, float lo[3], float hi[3]) {
+    for (int a = 0; a < 3; ++a) {
+        lo[a] = fminf(t[a], fminf(t[3 + a], t[6 + a]));
+        hi[a] = fmaxf(t[a], fmaxf(t[3 + a], t[6 + a]));
+    }
+}
+
+}  // namespace ttu::hploc

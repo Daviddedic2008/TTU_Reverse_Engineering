@@ -1,0 +1,748 @@
+{
+ "DEFAULTS": {
+  "CLOSE": {
+   "CLOSE": 1
+  }
+ },
+ "INSTRUCTIONS": {
+  "mov__RI": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "Rd": {
+     "bits": "23_16",
+     "alias": "Rd",
+     "width": 8
+    },
+    "Ra_offset": {
+     "bits": "63_32",
+     "alias": "Sb",
+     "width": 32
+    },
+    "PixMaskU04": {
+     "bits": "75_72",
+     "alias": "PixMaskU04",
+     "width": 4
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "req_bit_set",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "*7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "*7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_2(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b100000000010"
+  },
+  "mov__RR": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "Rd": {
+     "bits": "23_16",
+     "alias": "Rd",
+     "width": 8
+    },
+    "Rb": {
+     "bits": "39_32",
+     "alias": "Rb",
+     "width": 8
+    },
+    "PixMaskU04": {
+     "bits": "75_72",
+     "alias": "PixMaskU04",
+     "width": 4
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "req_bit_set",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "*7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "*7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_3(batch_t,usched_info,reuse_src_b)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1000000010"
+  },
+  "mov__RU": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "Rd": {
+     "bits": "23_16",
+     "alias": "Rd",
+     "width": 8
+    },
+    "Ra_URb": {
+     "bits": "37_32",
+     "alias": "URb",
+     "width": 6
+    },
+    "PixMaskU04": {
+     "bits": "75_72",
+     "alias": "PixMaskU04",
+     "width": 4
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "req_bit_set",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "*7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "*7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_2(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1110000000010"
+  },
+  "nop_": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "req_bit_set",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "*7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "*7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_2(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b100100011000"
+  },
+  "ttugo_": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "0",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_10(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1111010011"
+  },
+  "ttuld__close": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "ntz": {
+     "bits": "74",
+     "alias": "*close",
+     "width": 1
+    },
+    "Pu": {
+     "bits": "83_81",
+     "alias": "Pu",
+     "width": 3
+    },
+    "Rc": {
+     "bits": "71_64",
+     "alias": "Rd2",
+     "width": 8
+    },
+    "Rd": {
+     "bits": "23_16",
+     "alias": "Rd",
+     "width": 8
+    },
+    "Ra_offset": {
+     "bits": "55_40",
+     "alias": "ImmU16",
+     "width": 16
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "0",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "VarLatOperandEnc(dst_wr_sb)",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_10(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1111010010",
+   "FORMAT": {
+    "LINES": [
+     "FORMAT PREDICATE @[!]Predicate(PT):Pg Opcode /CLOSE:close",
+     "Predicate(\"PT\"):Pu",
+     "','Register:Rd2",
+     "','Register:Rd",
+     "',' TTU:ttuAddr[ UImm(16)*:ImmU16 ]",
+     "$( { '&' WR:wr '=' UImm(3/0x7):dst_wr_sb } )$",
+     "$( { '?' USCHED_INFO(\"W1\"/PRINT):usched_info } )$",
+     "$( { '?' BATCH_T(\"NOP\"):batch_t } )$",
+     "$( { '?' PM_PRED(\"PMN\"):pm_pred } )$ ;"
+    ],
+    "TEXT": "FORMAT PREDICATE @[!]Predicate(PT):Pg Opcode /CLOSE:close Predicate(\"PT\"):Pu ','Register:Rd2 ','Register:Rd ',' TTU:ttuAddr[ UImm(16)*:ImmU16 ] $( { '&' WR:wr '=' UImm(3/0x7):dst_wr_sb } )$ $( { '?' USCHED_INFO(\"W1\"/PRINT):usched_info } )$ $( { '?' BATCH_T(\"NOP\"):batch_t } )$ $( { '?' PM_PRED(\"PMN\"):pm_pred } )$",
+    "TOKENS": [
+     "PREDICATE",
+     "@[!]Predicate(PT):Pg",
+     "Opcode",
+     "/CLOSE:close",
+     "Predicate(\"PT\"):Pu",
+     "','",
+     "Register:Rd2",
+     "','",
+     "Register:Rd",
+     "','",
+     "TTU:ttuAddr[",
+     "UImm(16)*:ImmU16",
+     "]",
+     "$( { '&' WR:wr '=' UImm(3/0x7):dst_wr_sb } )$",
+     "$( { '?' USCHED_INFO(\"W1\"/PRINT):usched_info } )$",
+     "$( { '?' BATCH_T(\"NOP\"):batch_t } )$",
+     "$( { '?' PM_PRED(\"PMN\"):pm_pred } )$"
+    ],
+    "FIELDS": [
+     {
+      "source": "@[!]Predicate",
+      "target": "Pg",
+      "raw": "@[!]Predicate(PT)",
+      "default": "PT"
+     },
+     {
+      "source": "/CLOSE",
+      "target": "close",
+      "raw": "/CLOSE"
+     },
+     {
+      "source": "Predicate",
+      "target": "Pu",
+      "raw": "Predicate(\"PT\")",
+      "default": "PT"
+     },
+     {
+      "source": "Register",
+      "target": "Rd2",
+      "raw": "Register"
+     },
+     {
+      "source": "Register",
+      "target": "Rd",
+      "raw": "Register"
+     },
+     {
+      "source": "TTU",
+      "target": "ttuAddr",
+      "raw": "TTU"
+     },
+     {
+      "source": "UImm(16)*",
+      "target": "ImmU16",
+      "raw": "UImm(16)*"
+     },
+     {
+      "source": "WR",
+      "target": "wr",
+      "raw": "WR"
+     },
+     {
+      "source": "UImm",
+      "target": "dst_wr_sb",
+      "raw": "UImm(3/0x7)",
+      "default": "3/0x7"
+     },
+     {
+      "source": "USCHED_INFO",
+      "target": "usched_info",
+      "raw": "USCHED_INFO(\"W1\"/PRINT)",
+      "default": "\"W1\"/PRINT"
+     },
+     {
+      "source": "BATCH_T",
+      "target": "batch_t",
+      "raw": "BATCH_T(\"NOP\")",
+      "default": "NOP"
+     },
+     {
+      "source": "PM_PRED",
+      "target": "pm_pred",
+      "raw": "PM_PRED(\"PMN\")",
+      "default": "PMN"
+     }
+    ],
+    "DEFAULTS": {
+     "Pg": "PT",
+     "Pu": "PT",
+     "dst_wr_sb": "3/0x7",
+     "usched_info": "\"W1\"/PRINT",
+     "batch_t": "NOP",
+     "pm_pred": "PMN"
+    }
+   }
+  },
+  "ttuld__no_close": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "ntz": {
+     "bits": "74",
+     "alias": "0",
+     "width": 1
+    },
+    "Pu": {
+     "bits": "83_81",
+     "alias": "Pu",
+     "width": 3
+    },
+    "Rc": {
+     "bits": "71_64",
+     "alias": "Rd2",
+     "width": 8
+    },
+    "Rd": {
+     "bits": "23_16",
+     "alias": "Rd",
+     "width": 8
+    },
+    "Ra_offset": {
+     "bits": "55_40",
+     "alias": "ImmU16",
+     "width": 16
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "0",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "VarLatOperandEnc(dst_wr_sb)",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_10(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1111010010"
+  },
+  "ttumacrofuse_": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "Sb": {
+     "bits": "44_40",
+     "alias": "Sb",
+     "width": 5
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "req_bit_set",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "*7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "*7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_11(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b100111010100"
+  },
+  "ttuopen_": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "e": {
+     "bits": "72",
+     "alias": "dual",
+     "width": 1
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "req_bit_set",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "7",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_0(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1111010000"
+  },
+  "ttust_": {
+   "ARGUMENTS": {
+    "Pg": {
+     "bits": "14_12",
+     "alias": "Pg",
+     "width": 3
+    },
+    "Pg_not": {
+     "bits": "15",
+     "alias": "Pg@not",
+     "width": 1
+    },
+    "opcode": {
+     "bits": [
+      "91",
+      "11_0"
+     ],
+     "alias": "Opcode",
+     "width": 13
+    },
+    "Ra_offset": {
+     "bits": "55_40",
+     "alias": "ImmU16",
+     "width": 16
+    },
+    "Rb": {
+     "bits": "39_32",
+     "alias": "Rb",
+     "width": 8
+    },
+    "Rc": {
+     "bits": "71_64",
+     "alias": "Rc",
+     "width": 8
+    },
+    "req_bit_set": {
+     "bits": "121_116",
+     "alias": "0",
+     "width": 6
+    },
+    "src_rel_sb": {
+     "bits": "115_113",
+     "alias": "VarLatOperandEnc(src_rel_sb)",
+     "width": 3
+    },
+    "dst_wr_sb": {
+     "bits": "112_110",
+     "alias": "7",
+     "width": 3
+    },
+    "pm_pred": {
+     "bits": "103_102",
+     "alias": "pm_pred",
+     "width": 2
+    },
+    "opex": {
+     "bits": [
+      "124_122",
+      "109_105"
+     ],
+     "alias": "TABLES_opex_10(batch_t,usched_info)",
+     "width": 8
+    }
+   },
+   "OPCODE": "0b1111010001"
+  }
+ }
+}

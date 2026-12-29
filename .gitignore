@@ -1,0 +1,8 @@
+bench
+*.exe
+*.exp
+*.lib
+optix-dev/
+scenes/
+results/
+__pycache__/

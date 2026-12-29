@@ -1,0 +1,36 @@
+# What this branch keeps
+
+| File | What it is | Compared with the full repository |
+|---|---|---|
+| `run.py` | runs the benchmark, prints the table | `hploc/sweep_logs/suite.py`: same runs, order, seeds and ray counts |
+| `bench.cu` | one run: builds, then rays | `hploc/bench/bench.cu`, only its `--qploc --suite` path |
+| `builder/qploc.*` | builder, host side | `hploc/hploc_builder.*`, only QPLOC with indexed input |
+| `builder/setup.cuh` | bounds, Morton codes | indexed input only |
+| `builder/hploc.cuh` | binary tree | unchanged |
+| `builder/collapse.cuh` | 12-wide nodes, triangle blocks | indexed input only |
+| `builder/common.cuh` | constants, counters | unused ones removed |
+| `builder/blas.hpp` | the RT core's memory format | `bvh/blas.hpp` without the CPU packer |
+| `sah.py` | SAH of both trees | the SAH part of `hploc/prof/treeprof.cpp`, in Python |
+| `scenes.py` | downloads and converts the scenes | new; same conversion as before |
+| `build.sh` | compiles on Linux | new |
+| `views/` | the 32 cameras of each scene | unchanged |
+| `eoss-cut/` | the part of EOSS we need | see `eoss-cut/README.md` |
+
+## Is it the same benchmark?
+
+- **Kernels**: the PTX of the bounds and H-PLOC kernels is identical, and the Morton one differs only in a label. The collapse kernel has the same instructions plus 3
+  constants, in a fallback for vertex IDs above 2^26 that no scene here reaches. The counter reset clears 3 unused counters fewer.
+- **Results**: old and new benchmark on the RTX 4050 Laptop, dragon and bistro (2 seeds each) and powerplant (1 seed): same trees, same SAH, no wrong hits, build times within
+  1%, trace times within 0.8%. Camera, ambient occlusion, shadow 1 and bounce 1 batches have the same rays and hits. The later kinds vary slightly from run to run, in the old
+  benchmark too, because the GPU appends rays in no fixed order. Hairball and San Miguel were not compared this way.
+- **Linux**: written for it but not yet compiled there. If `build.sh` fails, the error it prints is what we need.
+- **Scenes**: 5 instead of 10. The full suite's averages over 10 scenes are therefore not comparable with the average printed here; single scenes are.
+- **Warm-up**: the clock warm-up launches 4 blocks per SM (at least 64) instead of always 64, so that a big card is busy too. It is not timed.
+
+## Left out
+
+- Other builders: H-PLOC preset, FPLOC, APLOC, the CPU builder, refit, and experiments. Flat triangle input.
+- Other benchmark modes: flythroughs, path tracer, OptiX fast trace, OptiX pipelines, fan rays. Stage timers.
+- The other 5 scenes, reports, papers, demos, profiling scripts, OptiX dumps and most of EOSS.
+
+All of it is on the other branches. This branch has no shared history with them, so that cloning it stays small.
