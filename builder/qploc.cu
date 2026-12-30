@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include <cub/device/device_merge_sort.cuh>
 #include <cub/device/device_radix_sort.cuh>
 
 #include "collapse.cuh"
@@ -21,6 +22,11 @@ using namespace hploc;
 
 static unsigned grid(uint32_t n) { return (n + kBlock - 1) / kBlock; }
 constexpr float kOverlapWeight = 1.0f;  // collapse: open the child with the largest area + weight x overlap with the other children
+
+// CUB's radix sort does up to 4,864 keys in one small kernel; above that its passes have a fixed cost of about 0.1 ms, and a merge sort is
+// faster up to about 80,000 keys (RTX 4050). Both are stable, so the order is the same.
+constexpr uint32_t kMergeMin = 4865, kMergeMax = 80000;
+struct Less { __host__ __device__ bool operator()(uint32_t a, uint32_t b) const { return a < b; } };
 
 HplocBuilder::HplocBuilder(uint32_t maxTris) : maxTris_(maxTris) {
     if (maxTris < 2 || maxTris >= (1u << 26)) throw std::runtime_error("QPLOC: 2 <= n < 2^26");
@@ -41,6 +47,11 @@ HplocBuilder::HplocBuilder(uint32_t maxTris) : maxTris_(maxTris) {
     HCK(cudaMalloc((void**)&clusters_, n * 4));
     HCK(cudaMalloc((void**)&parent_, n * 4));
     cub::DeviceRadixSort::SortPairs(nullptr, cubTempBytes_, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
+    if (maxTris >= kMergeMin) {
+        size_t mb = 0;
+        cub::DeviceMergeSort::StableSortPairs(nullptr, mb, codesB_, clusters_, (int)std::min(maxTris, kMergeMax), Less());
+        cubTempBytes_ = std::max(cubTempBytes_, mb);
+    }
     HCK(cudaMalloc(&cubTemp_, cubTempBytes_));
     // the collapse kernel is persistent: one wave of blocks
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseKernel, kBlock, 0));
@@ -62,12 +73,14 @@ void HplocBuilder::build(const float* verts, uint32_t n, const uint32_t* idx) {
     while (bits < 28 && ((n - 1) >> bits) != 0) bits += 4;
     const uint32_t cls = (28 - bits) / 4;
     size_t tb = cubTempBytes_;
+    const bool merge = n >= kMergeMin && n <= kMergeMax;  // it sorts in place: the keys go straight to the output arrays
     // 1. setup
     initKernel<<<1, 32 + shards_>>>(counters_, n);
     boundsKernel<<<grid(n), kBlock>>>(verts, n, counters_, nodes, cen_, idx);
-    keyKernel<<<grid(n), kBlock>>>(cen_, n, counters_, codesA_, ids_, parent_, slots_);
+    keyKernel<<<grid(n), kBlock>>>(cen_, n, counters_, merge ? codesB_ : codesA_, merge ? clusters_ : ids_, parent_, slots_);
     // 2. sort (stable: equal codes keep index order; leaves start as the sorted IDs)
-    cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
+    if (merge) cub::DeviceMergeSort::StableSortPairs(cubTemp_, tb, codesB_, clusters_, (int)n, Less());
+    else cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
     // 3. H-PLOC
     hplocKernel<<<(n + kHplocBlock - 1) / kHplocBlock, kHplocBlock>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, n);
     // 4. collapse + encode

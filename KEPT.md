@@ -18,17 +18,21 @@
 
 ## What is newer than the full repository
 
-The builder here has one change that the other branches do not have yet, in `collapse.cuh` and `common.cuh`:
+The builder here has changes that the other branches do not have yet. In `collapse.cuh` and `common.cuh`:
 
 - **Leaves stay whole.** A block that would end in the middle of a leaf now ends before that leaf. Only leaves too big for one block are split.
 - **Leaves hold up to 10 triangles**, not 8.
 
-On the RTX 4050 Laptop (these 5 scenes, 3 rounds), against the builder without the change: rays 4.3% faster on average, build 0.8% slower, trees 1.9% bigger.
+In `qploc.cu`:
+
+- **Merge sort for small scenes.** From 4,865 to 80,000 triangles the Morton codes are sorted with CUB's merge sort. The order, and so the tree, is the same. The 5 scenes are all larger, so their results do not change.
+
+On the RTX 4050 Laptop (these 5 scenes, 3 rounds), against the builder with split leaves and a limit of 8: rays 4.3% faster on average, build 0.8% slower, trees 1.9% bigger.
 Against OptiX fast build, the lead in ray time goes from 3.4% to 7.6%.
 
 ## Is it the same benchmark?
 
-These checks were made before that change, with the same builder on both sides.
+These checks were made before those changes, with the same builder on both sides.
 
 - **Kernels**: the PTX of the bounds and H-PLOC kernels is identical, and the Morton one differs only in a label. The collapse kernel has the same instructions plus 3
   constants, in a fallback for vertex IDs above 2^26 that no scene here reaches. The counter reset clears 3 unused counters fewer.

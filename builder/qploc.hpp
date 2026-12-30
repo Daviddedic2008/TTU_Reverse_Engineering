@@ -2,7 +2,7 @@
 //
 // Four steps (qploc.cu, build()), all on the GPU, no host round trips:
 //   1. setup     setup.cuh     scene bounds and centroids, then a 32-bit Morton code per triangle
-//   2. sort      CUB radix sort of (code, triangle ID); the sorted IDs are the cluster list
+//   2. sort      CUB radix sort (merge sort from 4,865 to 80,000 triangles) of (code, triangle ID); the sorted IDs are the cluster list
 //   3. H-PLOC    hploc.cuh     (Benthin, Meister et al., HPG 2024) the binary BVH: an implicit LBVH climb (Apetrei 2014)
 //                              that runs PLOC (radius 8) on any Morton range over 16 clusters
 //   4. collapse  collapse.cuh  binary tree -> 12-wide nodes, opening the child with the largest area + overlap with the
