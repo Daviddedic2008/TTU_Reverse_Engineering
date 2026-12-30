@@ -15,9 +15,10 @@ constexpr uint64_t kInvalid64 = ~0ull;
 constexpr uint32_t kFull = 0xffffffffu;
 constexpr uint32_t kThreshold = 16;  // merge threshold: half the warp (paper 3.2)
 constexpr int kRadius = 8;           // nearest-neighbour search radius (paper 4; 16 measured no better)
-// Triangles per wide-tree leaf, the main quality / build-time knob: 8 is the measured sweet spot. At most 12: a block always holds >= 2 triangles, so
+// Triangles per wide-tree leaf, the main quality / build-time knob. With leaves kept whole in a block (collapse.cuh), 10 beats 8 (rays -0.7%, build -2%,
+// tree -6% on average) and 12 (too many no longer fit one block). At most 12: a block always holds >= 2 triangles, so
 // 12 triangles span <= 7 blocks, the most a child record can encode.
-constexpr uint32_t kMaxLeaf = 8;
+constexpr uint32_t kMaxLeaf = 10;
 constexpr int kWide = 12;            // children per complet
 constexpr int kMortonBits = 32;      // 10 per axis + 2 for the longest sides (mortonCode); equal codes keep index order (stable sort). 60 bits: build +13 to +35%
 constexpr int kBlock = 128;

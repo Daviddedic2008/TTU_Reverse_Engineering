@@ -13,12 +13,13 @@ namespace ttu::hploc {
 // One 16-lane group per complet, two per warp. A complet's triangle stream (its leaves' triangles
 // in slot order, <= kMaxStream) is a list of triangle IDs in shared memory, each triangle's
 // vertices loaded from L1 as the packing reaches it, one triangle
-// per lane. Packing is greedy; each closed block is assembled in shared memory, then one atomic claims the
+// per lane. Packing is greedy, but never cuts a leaf that fits one block; each closed block is assembled in shared memory, then one atomic claims the
 // complet's run of blocks and the group copies them out with coalesced stores.
 constexpr int kGroup = 16;
 constexpr int kGroupsPerBlock = kBlock / kGroup;
 constexpr int kStage = 8;  // blocks per complet staged in shared memory (typical: 2)
 constexpr int kSlots = (kMaxStream + kGroup - 1) / kGroup;  // stream positions per lane
+constexpr uint32_t kLeafStart = 1u << 31;  // in the triangle stream: the first triangle of a leaf
 constexpr int kStack = kMaxLeaf < 2 ? 2 : kMaxLeaf;          // leaf walk: pending subtrees
 
 // Block starts in a complet's stream: one bit per position, in kWords 64-bit words.
@@ -109,10 +110,10 @@ __device__ __forceinline__ void widths(const uint32_t d[3], uint32_t pd, uint32_
 // as packing one triangle at a time. Every call is for the whole warp; `on`: my group takes part.
 struct WindowPacker {
     uint32_t t, q[9], id[3], prim, twin;  // my triangle; twin: equal corners (1-0, 2-0, 2-1)
-    bool fresh;
+    bool fresh, leaf0;  // leaf0: my triangle is the first of its leaf
     uint32_t anchor[3], prim0, ix, mineNew, nt, k[3], w, shift;  // the block found: nt triangles
     __device__ __forceinline__ void begin(uint32_t bs, uint32_t gl) {
-        t = bs + ((gl - bs) & 15); prim = twin = 0; fresh = true;
+        t = bs + ((gl - bs) & 15); prim = twin = 0; fresh = true; leaf0 = false;
         for (uint32_t& x : q) x = 0;
         for (uint32_t& x : id) x = 0;
     }
@@ -120,7 +121,7 @@ struct WindowPacker {
         const uint32_t rel = (gl - bs) & 15;
         const bool live = on && t < T;
         if (live && fresh) {
-            prim = P[t];
+            prim = P[t] & ~kLeafStart; leaf0 = (P[t] & kLeafStart) != 0;
             for (int c = 0; c < 3; ++c) id[c] = __ldg(vix + 3 * (size_t)prim + c);
             for (int c = 0; c < 3; ++c) for (int x = 0; x < 3; ++x) q[3 * c + x] = __float_as_uint(__ldg(v + 3 * (size_t)id[c] + x));
             auto same = [&](int a, int b) { return id[a] == id[b]; };
@@ -437,12 +438,12 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         const uint32_t off = incl - pc;            // my leaf's first stream position
         const uint32_t T = gShfl(incl, kGroup - 1);  // triangles in the stream
 #pragma unroll
-        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k];
+        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k] | (k == 0 ? kLeafStart : 0);
         __syncwarp();
         for (int s = 0; s < kSlots; ++s) {  // warm L1 with my triangles; the packing loop loads them
             const uint32_t t = gl + kGroup * s;
             if (t < T) {
-                const uint32_t e = P[t];
+                const uint32_t e = P[t] & ~kLeafStart;
                 for (int c = 0; c < 3; ++c) {  // load the indices now (L1 for the packing), prefetch their vertices
                     const float* src = v + 3 * (size_t)__ldg(vix + 3 * (size_t)e + c);
                     asm volatile("prefetch.global.L1 [%0];" ::"l"(src));
@@ -463,6 +464,11 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             pk.begin(bs, gl);
             while (__any_sync(kFull, on)) {
                 pk.find(on, bs, T, gl, P, v, vix);
+                {  // Leaves stay whole: a block that would end inside a leaf ends before that leaf (unless it holds nothing else). A ray then reads one block per leaf,
+                   // not about 1.4: rays -4% on average for 5 to 11% more blocks.
+                    const uint32_t b = gBallot(on && pk.t < T && pk.leaf0), m = ((b | b << 16) >> (bs & 15)) & ((1u << pk.nt) - 1) & 0xfffeu;  // leaf starts in the block
+                    if (on && m && bs + pk.nt < T && !(P[bs + pk.nt] & kLeafStart)) pk.nt = 31 - __clz(m);
+                }
                 // write the block
                 const bool go = on && (pass == 1 || blk < (uint32_t)kStage);
                 if (__any_sync(kFull, go)) {

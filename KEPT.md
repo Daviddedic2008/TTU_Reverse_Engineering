@@ -16,14 +16,26 @@
 | `views/` | the 32 cameras of each scene | unchanged |
 | `eoss-cut/` | the part of EOSS we need | see `eoss-cut/README.md` |
 
+## What is newer than the full repository
+
+The builder here has one change that the other branches do not have yet, in `collapse.cuh` and `common.cuh`:
+
+- **Leaves stay whole.** A block that would end in the middle of a leaf now ends before that leaf. Only leaves too big for one block are split.
+- **Leaves hold up to 10 triangles**, not 8.
+
+On the RTX 4050 Laptop (these 5 scenes, 3 rounds), against the builder without the change: rays 4.3% faster on average, build 0.8% slower, trees 1.9% bigger.
+Against OptiX fast build, the lead in ray time goes from 3.4% to 7.6%.
+
 ## Is it the same benchmark?
+
+These checks were made before that change, with the same builder on both sides.
 
 - **Kernels**: the PTX of the bounds and H-PLOC kernels is identical, and the Morton one differs only in a label. The collapse kernel has the same instructions plus 3
   constants, in a fallback for vertex IDs above 2^26 that no scene here reaches. The counter reset clears 3 unused counters fewer.
 - **Results**: old and new benchmark on the RTX 4050 Laptop, dragon and bistro (2 seeds each) and powerplant (1 seed): same trees, same SAH, no wrong hits, build times within
   1%, trace times within 0.8%. Camera, ambient occlusion, shadow 1 and bounce 1 batches have the same rays and hits. The later kinds vary slightly from run to run, in the old
   benchmark too, because the GPU appends rays in no fixed order. Hairball and San Miguel were not compared this way.
-- **Linux**: written for it but not yet compiled there. If `build.sh` fails, the error it prints is what we need.
+- **Linux**: compiled and run on an RTX 6000 Ada with driver 580 (before that change).
 - **Scenes**: 5 instead of 10. The full suite's averages over 10 scenes are therefore not comparable with the average printed here; single scenes are.
 - **Warm-up**: the clock warm-up launches 4 blocks per SM (at least 64) instead of always 64, so that a big card is busy too. It is not timed.
 
