@@ -87,5 +87,13 @@ __device__ __forceinline__ void triBox(const float* t, float lo[3], float hi[3])
         hi[a] = fmaxf(t[a], fmaxf(t[3 + a], t[6 + a]));
     }
 }
+// Box of a triangle from its vertices: the binary tree stores merges only.
+__device__ __forceinline__ void leafBox(const float* __restrict__ v, const uint32_t* __restrict__ vix, uint32_t i, float lo[3], float hi[3]) {
+    uint32_t j[3];
+    float t[9];
+    for (int k = 0; k < 3; ++k) j[k] = __ldg(vix + 3 * (size_t)i + k);
+    for (int k = 0; k < 3; ++k) for (int a = 0; a < 3; ++a) t[3 * k + a] = __ldg(v + 3 * (size_t)j[k] + a);
+    triBox(t, lo, hi);
+}
 
 }  // namespace ttu::hploc

@@ -16,19 +16,21 @@
 | `views/` | the 32 cameras of each scene | unchanged |
 | `eoss-cut/` | the part of EOSS we need | see `eoss-cut/README.md` |
 
-## What is newer than the full repository
+## What the builder does beyond the first version here
 
-The builder here has changes that the other branches do not have yet. In `collapse.cuh` and `common.cuh`:
+The main branch has the same builder. In `collapse.cuh` and `common.cuh`:
 
-- **Leaves stay whole.** A block that would end in the middle of a leaf now ends before that leaf. Only leaves too big for one block are split.
+- **Leaves stay whole.** A block that would end in the middle of a leaf ends before that leaf. Only leaves too big for one block are split.
 - **Leaves hold up to 10 triangles**, not 8.
 
-In `qploc.cu`:
+In `qploc.cu` and `hploc.cuh`:
 
-- **Merge sort for small scenes.** From 4,865 to 80,000 triangles the Morton codes are sorted with CUB's merge sort. The order, and so the tree, is the same. The 5 scenes are all larger, so their results do not change.
+- **Merge sort for small scenes**, from 4,865 to 80,000 triangles. Same order, so the same tree. The 5 scenes are all larger.
+- **Less memory.** The binary tree stores merges only (a triangle's box comes from its vertices), arrays that are never needed together share memory, and the
+  output buffer is 54 bytes per triangle, as OptiX fast build reserves. Same trees. Power Plant: 1.26 GB in total instead of 2.74.
 
-On the RTX 4050 Laptop (these 5 scenes, 3 rounds), against the builder with split leaves and a limit of 8: rays 4.3% faster on average, build 0.8% slower, trees 1.9% bigger.
-Against OptiX fast build, the lead in ray time goes from 3.4% to 7.6%.
+On the RTX 4050 Laptop (these 5 scenes, 3 rounds each): the leaf changes make rays 4.3% faster on average, builds 0.8% slower and trees 1.9% bigger; the memory changes
+make builds 4.4% faster. Against OptiX fast build, the lead in ray time went from 3.4% to 7.6%.
 
 ## Is it the same benchmark?
 

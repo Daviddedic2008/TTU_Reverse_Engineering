@@ -30,7 +30,7 @@ public:
     size_t usedBytes() const;   // complets + blocks
     uint32_t completCount() const;
     uint32_t blockCount() const;
-    bool overflowed() const;    // the output did not fit in 96 bytes per triangle: the BVH is unusable
+    bool overflowed() const;    // the output did not fit in 54 bytes per triangle: the BVH is unusable
 
 private:
     uint32_t counter(int i) const;
@@ -41,7 +41,7 @@ private:
     float* cen_ = nullptr;          // centroids (setup)
     uint64_t* slots_ = nullptr;     // collapse work slots
     uint32_t* info_ = nullptr;      // per complet: parent | slot in parent << 28
-    void* nodes_ = nullptr;         // binary nodes, 2n
+    void* nodes_ = nullptr;         // binary nodes, merges only (a leaf is its triangle); before H-PLOC: centroids, unsorted codes and IDs, sort scratch
     uint32_t *cnt_ = nullptr, *clusters_ = nullptr, *parent_ = nullptr;
     uint32_t* counters_ = nullptr;
     void* cubTemp_ = nullptr;

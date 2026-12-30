@@ -31,28 +31,31 @@ struct Less { __host__ __device__ bool operator()(uint32_t a, uint32_t b) const 
 HplocBuilder::HplocBuilder(uint32_t maxTris) : maxTris_(maxTris) {
     if (maxTris < 2 || maxTris >= (1u << 26)) throw std::runtime_error("QPLOC: 2 <= n < 2^26");
     const size_t n = maxTris;
-    capUnits_ = (uint32_t)std::min<double>(2 * maxTris + 1, std::ceil(96.0 * maxTris / 128.0) + 64);  // 128-byte units: 96 bytes per triangle
+    capUnits_ = (uint32_t)std::min<double>(2 * maxTris + 1, std::ceil(54.0 * maxTris / 128.0) + 64);  // 128-byte units: 54 bytes per triangle, as OptiX fast build
     int dev = 0, sms = 0, perSm = 0;
     HCK(cudaGetDevice(&dev));
     HCK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
     HCK(cudaMalloc(&out_, (size_t)capUnits_ * 128));
-    HCK(cudaMalloc((void**)&codesA_, n * 4));
-    HCK(cudaMalloc((void**)&codesB_, n * 4));
-    HCK(cudaMalloc((void**)&ids_, n * 4));
-    HCK(cudaMalloc((void**)&cen_, n * 12));
-    HCK(cudaMalloc((void**)&slots_, n * 8));
-    HCK(cudaMalloc((void**)&info_, (2 * n + 1) * 4));
-    HCK(cudaMalloc(&nodes_, 2 * n * sizeof(Node)));
-    HCK(cudaMalloc((void**)&cnt_, 2 * n * 4));
-    HCK(cudaMalloc((void**)&clusters_, n * 4));
-    HCK(cudaMalloc((void**)&parent_, n * 4));
+    // Sort scratch: radix for all of it, merge for the small scenes.
+    size_t mb = 0;
     cub::DeviceRadixSort::SortPairs(nullptr, cubTempBytes_, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
-    if (maxTris >= kMergeMin) {
-        size_t mb = 0;
-        cub::DeviceMergeSort::StableSortPairs(nullptr, mb, codesB_, clusters_, (int)std::min(maxTris, kMergeMax), Less());
-        cubTempBytes_ = std::max(cubTempBytes_, mb);
-    }
-    HCK(cudaMalloc(&cubTemp_, cubTempBytes_));
+    if (maxTris >= kMergeMin) cub::DeviceMergeSort::StableSortPairs(nullptr, mb, codesB_, clusters_, (int)std::min(maxTris, kMergeMax), Less());
+    cubTempBytes_ = std::max(cubTempBytes_, mb);
+    // Arrays that are never needed at the same time share memory:
+    //   the binary tree (merges only, written from H-PLOC on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that;
+    //   the sorted codes, H-PLOC's lists and its parents (done after H-PLOC) hold the collapse's info.
+    const size_t early = (n * 20 + 255) / 256 * 256;
+    HCK(cudaMalloc(&nodes_, std::max(n * sizeof(Node), early + cubTempBytes_)));
+    cen_ = static_cast<float*>(nodes_);
+    codesA_ = reinterpret_cast<uint32_t*>(cen_ + 3 * n);
+    ids_ = codesA_ + n;
+    cubTemp_ = reinterpret_cast<char*>(cen_) + early;
+    HCK(cudaMalloc((void**)&codesB_, 3 * n * 4));
+    clusters_ = codesB_ + n;
+    parent_ = clusters_ + n;
+    info_ = codesB_;  // up to 2 n + 1 entries
+    HCK(cudaMalloc((void**)&cnt_, n * 4));  // merges only: a leaf's count is 1
+    HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris) * 8ull));
     // the collapse kernel is persistent: one wave of blocks
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseKernel, kBlock, 0));
     collapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
@@ -61,14 +64,13 @@ HplocBuilder::HplocBuilder(uint32_t maxTris) : maxTris_(maxTris) {
 }
 
 HplocBuilder::~HplocBuilder() {
-    for (void* p : {out_, (void*)codesA_, (void*)codesB_, (void*)ids_, (void*)cen_, (void*)slots_, (void*)info_, nodes_,
-                    (void*)cnt_, (void*)clusters_, (void*)parent_, (void*)counters_, cubTemp_})
+    for (void* p : {out_, nodes_, (void*)codesB_, (void*)cnt_, (void*)slots_, (void*)counters_})
         if (p) cudaFree(p);
 }
 
 void HplocBuilder::build(const float* verts, uint32_t n, const uint32_t* idx) {
     if (n < 2 || n > maxTris_) throw std::runtime_error("QPLOC: bad triangle count");
-    Node* nodes = static_cast<Node*>(nodes_);
+    Node* nodes = static_cast<Node*>(nodes_) - n;  // merges are numbered from n; a leaf's box comes from its vertices
     uint32_t bits = 12;  // triangle-index width class of the blocks
     while (bits < 28 && ((n - 1) >> bits) != 0) bits += 4;
     const uint32_t cls = (28 - bits) / 4;
@@ -76,15 +78,15 @@ void HplocBuilder::build(const float* verts, uint32_t n, const uint32_t* idx) {
     const bool merge = n >= kMergeMin && n <= kMergeMax;  // it sorts in place: the keys go straight to the output arrays
     // 1. setup
     initKernel<<<1, 32 + shards_>>>(counters_, n);
-    boundsKernel<<<grid(n), kBlock>>>(verts, n, counters_, nodes, cen_, idx);
+    boundsKernel<<<grid(n), kBlock>>>(verts, n, counters_, nullptr, cen_, idx);
     keyKernel<<<grid(n), kBlock>>>(cen_, n, counters_, merge ? codesB_ : codesA_, merge ? clusters_ : ids_, parent_, slots_);
     // 2. sort (stable: equal codes keep index order; leaves start as the sorted IDs)
     if (merge) cub::DeviceMergeSort::StableSortPairs(cubTemp_, tb, codesB_, clusters_, (int)n, Less());
     else cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
     // 3. H-PLOC
-    hplocKernel<<<(n + kHplocBlock - 1) / kHplocBlock, kHplocBlock>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, n);
+    hplocKernel<<<(n + kHplocBlock - 1) / kHplocBlock, kHplocBlock>>>(codesB_, nodes, cnt_ - n, clusters_, parent_, counters_, slots_, info_, n, verts, idx);
     // 4. collapse + encode
-    collapseKernel<<<collapseBlocks_, kBlock>>>(nodes, cnt_, slots_, info_, verts, cls, counters_, static_cast<uint32_t*>(out_), capUnits_, n,
+    collapseKernel<<<collapseBlocks_, kBlock>>>(nodes, cnt_ - n, slots_, info_, verts, cls, counters_, static_cast<uint32_t*>(out_), capUnits_, n,
                                                 kOverlapWeight, idx, shards_);
     HCK(cudaGetLastError());
     (void)cudaStreamQuery(0);  // submit now: Windows otherwise holds the batch back until the next synchronizing call. Does not block.

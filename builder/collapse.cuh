@@ -315,7 +315,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             auto setKid = [&](uint32_t x) {
                 kid = x;
                 ar = -1.0f;
-                const Node& nd = nodes[x];
+                Node nd;
+                if (x < n) leafBox(v, vix, x, nd.lo, nd.hi); else nd = nodes[x];
                 if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
                 kc = x < n ? 1 : cnt[x];
                 if (kc > kMaxLeaf) ar = halfArea(nd.lo, nd.hi);
@@ -513,7 +514,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             if (gl < kWide) {
                 uint32_t r0 = 0, r1 = kEmptySlotZlo;
                 if (gl < numKids) {
-                    const Node ch = nodes[kv];
+                    Node ch;
+                    if (kv < n) leafBox(v, vix, kv, ch.lo, ch.hi); else ch = nodes[kv];
                     uint32_t q[6];
                     for (int a = 0; a < 3; ++a) {
                         if (!ex[a]) { q[2 * a] = 0; q[2 * a + 1] = 255; continue; }
