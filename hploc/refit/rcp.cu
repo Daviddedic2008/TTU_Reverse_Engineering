@@ -1,5 +1,0 @@
-// rcp <scene...> : the GPU's approximate reciprocal against the exact one, for each scene's size.
-#define VAR_LIB
-#include "var.cu"
-__global__ void rk(const float* z, float* o, int n) { for (int i = 0; i < n; ++i) { float r; asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(r) : "f"(z[i])); o[i] = r; } }
-int main(int ac, char** av) { std::vector<float> z; for (int i = 1; i < ac; ++i) { Bx s; for (auto& b : boxes(loadV(av[i]))) s.add(b); z.push_back(std::max(s.h[0] - s.l[0], std::max(s.h[1] - s.l[1], s.h[2] - s.l[2]))); } const int m = (int)z.size(); for (int i = 0; i < 100000; ++i) z.push_back(1 + i / 100000.0f); const int n = (int)z.size(); float *a, *b; CK(cudaMalloc(&a, 4 * n)); CK(cudaMalloc(&b, 4 * n)); CK(cudaMemcpy(a, z.data(), 4 * n, cudaMemcpyHostToDevice)); rk<<<1, 1>>>(a, b, n); std::vector<float> o(n); CK(cudaMemcpy(o.data(), b, 4 * n, cudaMemcpyDeviceToHost)); int df = 0; for (int i = 0; i < n; ++i) { const float e = 1.0f / z[i]; int x, y; memcpy(&x, &e, 4); memcpy(&y, &o[i], 4); if (i < m) printf("%-28s size %.9g approx - exact = %d ulp\n", av[i + 1], z[i], y - x); else df += x != y; } printf("differs for %.1f%% of sizes\n", df / 1000.0); }

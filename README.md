@@ -4,8 +4,8 @@
 
 
 Builds BVHs, encodes them in the RT core's own memory format, and traverses them on the RT core.
-Two builders, compared against NVIDIA's own (OptiX fast build / fast trace):
-the **H-PLOC builder** (GPU, `hploc/`) and **PLOC-CPU** (`bvh/ploc_build.cpp`). Target: RTX 4050 Laptop (SM89), driver 616.56, CUDA 12.5, OptiX SDK 9.1.
+The main builder is **QPLOC** (GPU, `hploc/`), compared against NVIDIA's own (OptiX fast build / fast trace);
+**PLOC-CPU** (`bvh/ploc_build.cpp`) is the older CPU one. The `slim` branch holds only QPLOC and its benchmark, and also runs on Linux. Target: RTX 4050 Laptop (SM89), driver 616.56, CUDA 12.5, OptiX SDK 9.1.
 
 ## Status
 
@@ -54,9 +54,14 @@ the **H-PLOC builder** (GPU, `hploc/`) and **PLOC-CPU** (`bvh/ploc_build.cpp`). 
 ```
 hploc/
   hploc_builder.hpp / .cu   GPU build straight into the RT-core format (class HplocBuilder): host side
-  kernels/                  the core pipeline: common, setup, hploc, collapse (.cuh)
+  kernels/                  the core pipeline: common, setup, hploc, collapse (.cuh); fploc, aploc: variants; refit
   bench/bench.cu            H-PLOC vs OptiX fast build: build + trace times
-  views/                    Power Plant camera suites (--views) and their table scripts
+  views/                    camera files for bench --views (final/: the 32 fixed cameras per scene)
+  refit/                    refit_test (correctness), refit_anim (animated mesh against OptiX refits)
+  fastbuild_model/          our model of OptiX fast build's algorithm; verify.cu compares it with the real trees
+  kbits/                    TTU microbenchmarks: what a triangle block costs to decode
+  prof/treeprof.cpp         decodes both builders' trees: SAH, shape, work per ray
+  demo/                     live path tracers, flythrough, scene generators
   ttu_trace.cubin           EOSS-patched trace kernel (ttu_bvh_trace) used by bench
 bvh/
   blas.hpp / blas.cpp       format structs + constants; buildTriangleBlock (one leaf block)
@@ -78,6 +83,9 @@ ttu_run/
   bvh_sah.py                SAH cost of two encoded BVHs
   rt_device.cu, rt_trace.cpp   run our BVH on the RT core through OptiX
 ttu_direct/                 raw-TTU harness experiments
+Binary_Injector/            puts TTU instructions into a compiled CUDA kernel (uses EOSS_Base)
+optix_dump/                 extracts OptiX's own traversal code; FINDINGS.md
+reports/                    PDFs and the scripts that make them
 ```
 
 ## Build and run
@@ -111,17 +119,17 @@ hb.build(dVerts, n, stream);            // dVerts: device float[9*n]; enqueues k
 ```
 
 Core pipeline (all on `stream`, `hploc_builder.cu: build()`):
-1. Setup (`kernels/setup.cuh`): one pass over the vertices (16-byte loads through shared memory)
-   writes each triangle's leaf node and centroid and reduces the centroid bounds; a second pass
-   turns the centroids into 30-bit Morton codes and resets the work arrays (no memsets).
-2. CUB radix sort of (code, ID) pairs: 30 bits.
+1. Setup (`kernels/setup.cuh`): one pass over the vertices writes each triangle's centroid and reduces the
+   centroid bounds; a second pass turns the centroids into 32-bit Morton codes and resets the work arrays.
+2. Sort of (code, ID) pairs: CUB radix sort, or merge sort from 4,865 to 80,000 triangles.
 3. **H-PLOC** (`kernels/hploc.cuh`; Benthin, Meister et al., HPG 2024): one kernel climbs the
-   implicit LBVH; wave-wide PLOC merges with threshold 16 and radius 8.
+   implicit LBVH; wave-wide PLOC merges with threshold 16 and radius 8. The binary tree stores merges
+   only: a leaf's box is computed from its vertices when needed.
 4. Collapse + encode (`kernels/collapse.cuh`), one persistent kernel. 16-lane groups take
-   work-slot tickets in order; each opens the largest-area child with more than `kMaxLeaf` (8)
+   work-slot tickets in order; each opens the largest-area child with more than `kMaxLeaf` (10)
    triangles until it has 12 children, stores the internal children by triangle count (fewest
    first), hands them on, then packs the leaves' triangles into blocks, a block at a time: up to
-   16 triangles are checked together (`WindowPacker`). Complets and blocks share one allocator:
+   16 triangles are checked together (`WindowPacker`), and a leaf that fits one block is never cut. Complets and blocks share one allocator:
    the output is one compact run.
 
 **Child order.** The RT core walks depth first, and a ray that starts inside several boxes seems to take
@@ -137,8 +145,19 @@ Blocks that no longer fit are repacked. About 5% slower than OptiX fast build's 
 settled; the first moving frame is about 1.5x.
 
 QPLOC (`HplocOptions::qploc()`): the collapse picks the child to open by area plus its box's overlap
-with the other children (`overlapWeight` 1), not by area alone. Against OptiX fast build (10 scenes, same
-indexed input, no compaction, geomean): build -34%, camera / bounce / shadow rays -3 / -3 / -5%, tree -57%.
+with the other children (`overlapWeight` 1), not by area alone. Against OptiX fast build (RTX 4050 Laptop, same indexed
+input, no compaction; build times from separate runs, Dec 2026):
+
+| Scene | Triangles | Build | Rays (7 kinds, average) | Tree size |
+|---|---|---|---|---|
+| Dragon | 871 K | -38% | -6.6% | -57% |
+| Hairball | 2.88 M | -49% | -9.4% | -51% |
+| Bistro | 2.84 M | -49% | -6.6% | -55% |
+| San Miguel | 9.98 M | -52% | -7.3% | -59% |
+| Power Plant | 12.76 M | -55% | -8.0% | -62% |
+
+**Memory.** QPLOC's working memory is about 49 bytes per triangle (FPLOC and APLOC: 128). The output buffer comes on top:
+`outputBytesPerTri` (the benchmark uses 54, as OptiX reserves; the default is the worst case, 256). The trees use 20 to 27.
 
 FPLOC (`HplocOptions::fploc()`, `--fploc`): packs the triangle blocks from the Morton order first, then builds the
 tree over blocks. Each block holds up to 4 runs of triangles with their own boxes. Against QPLOC (9 scenes, geomean):
@@ -149,22 +168,13 @@ waits once on the GPU for the block count.
 APLOC (`HplocOptions::aploc()`, `--aploc`): FPLOC whose merges may join up to 12 clusters (`kernels/aploc.cuh`).
 Slightly slower builds than FPLOC, faster bounce rays mainly on Power Plant.
 
-Passes that measured no worthwhile gain (spatial splits, pre-split, subdivision, reinsertion, size bits,
-extended Morton, SAH leaves, fill slots) were removed; they are in git history at `8c7d91d`.
+Passes that measured no worthwhile gain were removed; they are in git history: spatial splits, pre-split, subdivision,
+reinsertion, size bits, extended Morton, SAH leaves, fill slots at `8c7d91d`; absorb, groups, k-ary merges, dynamic radius,
+re-sorting, and the exploration scripts behind the fast build model at `c6555ae`.
 
-**Leaf size** (`kMaxLeaf`, `kernels/common.cuh`; compile time, `-DHPLOC_MAX_LEAF=n`, 1..12):
-the most triangles in one wide-tree leaf, and the main quality / build-time trade-off. Default
-**8, the sweet spot**: most of the trace gain at almost no build cost. 10 is diminishing returns;
-past 10 the small extra trace gain is not worth the slower builds. Full suite, 10 scenes, 1M rays,
-geomean vs OptiX fast build (build times +-3 points run to run on this laptop):
-
-| Leaf limit | Build | Size | Ortho | Camera | All rays | Power Plant, 60 views |
-|---|---|---|---|---|---|---|
-| 4 | -24.7% | -45.5% | -0.1% | -9.8% | -5.1% | -4.2% |
-| **8** | **-24.0%** | **-56.7%** | **-3.2%** | **-12.7%** | **-8.1%** | **-9.0%** |
-| 10 | -20.8% | -59.2% | -4.0% | -12.0% | -8.1% | -9.7% |
-| 12 | -13.1% | -62.0% | -5.4% | -13.5% | -9.6% | -9.5% |
-| 16 (earlier run) | +19.4% | -64.5% | -5.5% | -9.9% | -7.7% | |
+**Leaf size** (`kMaxLeaf`, `kernels/common.cuh`; compile time, `-DHPLOC_MAX_LEAF=n`, 1..12): the most triangles in one
+wide-tree leaf. Default 10. With leaves kept whole in a block, rays take 3.5 to 3.7% less time than with cut leaves and a limit of 8
+(limit 8: 3.2%, limit 12: 1.7%, where too many leaves no longer fit one block).
 
 The collapse loads each stream triangle's vertices from L1 as the packing reaches it (prefetched
 when the stream is gathered) and keeps a window of 16 triangles in registers. Holding the stream in registers (162 at leaf 8) or staging it in

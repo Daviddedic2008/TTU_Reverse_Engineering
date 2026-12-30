@@ -1,7 +1,0 @@
-// diverge <so> <scene> : first pick in which the model and OptiX differ, for every wrong wide node
-#define VAR_LIB
-#include "var.cu"
-int main(int ac, char** av) { setvbuf(stdout, nullptr, _IONBF, 0); CK(cudaFree(0)); OX(optixInit()); OptixDeviceContextOptions co{}; OX(optixDeviceContextCreate(0, &co, &ctx)); gSo = atoi(av[1]);
-    const auto V = loadV(av[2]); Wide W; const auto S = optixSets(V, OPTIX_BUILD_FLAG_PREFER_FAST_BUILD, &W); Tree t = fastBuildModel(boxes(V)); t.sets(); std::unordered_map<u64, int> at; for (int i = 0; i < (int)t.N.size(); ++i) at[t.N[i].h] = i;
-    const int n = (int)W.par.size(); int M = n; for (int x : W.at) if (x >= 0) M = std::min(M, x); std::vector<int> nd(n, t.root); for (int i = 1; i < n; ++i) nd[i] = at[S[i - 1].h]; std::vector<std::vector<int>> kid(M); for (int i = 1; i < n; ++i) kid[W.par[i]].push_back(nd[i]); std::vector<char> lf; std::vector<float> C; const auto open = collapseCosts(t, C, lf);
-    for (int i = 0; i < M; ++i) { auto k = open(nd[i]); std::unordered_set<int> B(kid[i].begin(), kid[i].end()), A(k.begin(), k.end()), want; if (A == B) continue; std::function<bool(int)> go = [&](int x) -> bool { if (B.count(x)) return true; if (t.N[x].l < 0) return false; const bool a = go(t.N[x].l), b = go(t.N[x].r); if (a || b) want.insert(x); return a || b; }; go(nd[i]); gWant = &want; open(nd[i]); if (gWant) printf("DIV node %d n %u: model opens a subset, %zu against %zu children\n", nd[i], t.N[nd[i]].n, A.size(), B.size()); gWant = nullptr; } }
