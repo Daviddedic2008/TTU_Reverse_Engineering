@@ -12,9 +12,11 @@ __device__ __forceinline__ uint64_t delta(const uint32_t* __restrict__ codes, ui
     return ((uint64_t)(codes[i] ^ codes[i + 1]) << 32) | (i ^ (i + 1));
 }
 
+enum LeafBoxes { kStoredBoxes, kFlatTris, kIndexedTris };  // the leaves' boxes: in nodes[0..n) (FPLOC: blocks), or from the triangles' vertices
+template <int kLeaves>
 __global__ void __launch_bounds__(kHplocBlock, 1)  // (at 128 threads, capping registers for 10 / 12 blocks per SM measured 5-13% slower)
 hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
-            uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t n) {
+            uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t n, const float* __restrict__ v, const uint32_t* __restrict__ vix) {
     __shared__ uint32_t sIdx[kHplocBlock / 32][32], sCnt[kHplocBlock / 32][32];
     __shared__ float sBox[kHplocBlock / 32][6][32];
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -53,7 +55,8 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
             else if (lane < nL + nR) idx = __ldcg(&clusters[mS + lane - nL]);
             float lo[3] = {0, 0, 0}, hi[3] = {0, 0, 0};
             uint32_t myCnt = 0;
-            if (idx != kInvalid) {  // L1-bypassing loads: other warps wrote these nodes
+            if (kLeaves != kStoredBoxes && idx < n) { leafBox<kLeaves == kIndexedTris>(v, vix, idx, lo, hi); myCnt = 1; }
+            else if (idx != kInvalid) {  // L1-bypassing loads: other warps wrote these nodes
                 const float4 a = __ldcg(reinterpret_cast<const float4*>(nodes + idx));
                 const float4 b = __ldcg(reinterpret_cast<const float4*>(nodes + idx) + 1);
                 lo[0] = a.x; lo[1] = a.y; lo[2] = a.z; hi[0] = a.w; hi[1] = b.x; hi[2] = b.y;

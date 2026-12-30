@@ -13,13 +13,14 @@ namespace ttu::hploc {
 // One 16-lane group per complet, two per warp. A complet's triangle stream (its leaves' triangles
 // in slot order, <= kMaxStream) is a list of triangle IDs in shared memory, each triangle's
 // vertices loaded from L1 as the packing reaches it, one triangle
-// per lane. Packing is greedy with the fit rule of buildTriangleBlock
+// per lane. Packing is greedy, but never cuts a leaf that fits one block, with the fit rule of buildTriangleBlock
 // (bvh/blas.cpp); each closed block is assembled in shared memory, then one atomic claims the
 // complet's run of blocks and the group copies them out with coalesced stores.
 constexpr int kGroup = 16;
 constexpr int kGroupsPerBlock = kBlock / kGroup;
 constexpr int kStage = 8;  // blocks per complet staged in shared memory (typical: 2)
 constexpr int kSlots = (kMaxStream + kGroup - 1) / kGroup;  // stream positions per lane
+constexpr uint32_t kLeafStart = 1u << 31;  // in the triangle stream: the first triangle of a leaf
 constexpr int kStack = kMaxLeaf < 2 ? 2 : kMaxLeaf;          // leaf walk: pending subtrees
 
 // Block starts in a complet's stream: one bit per position, in kWords 64-bit words.
@@ -164,10 +165,10 @@ __device__ __forceinline__ uint32_t vertexHash(const uint32_t* p) {
 template <bool kIdx>
 struct WindowPacker {
     uint32_t t, q[9], id[3], prim, key01, key2, twin;  // my triangle; twin: equal corners (1-0, 2-0, 2-1)
-    bool fresh;
+    bool fresh, leaf0;  // leaf0: my triangle is the first of its leaf
     uint32_t anchor[3], prim0, ix, mineNew, nt, k[3], w, shift;  // the block found: nt triangles
     __device__ __forceinline__ void begin(uint32_t bs, uint32_t gl) {
-        t = bs + ((gl - bs) & 15); prim = key01 = key2 = twin = 0; fresh = true;
+        t = bs + ((gl - bs) & 15); prim = key01 = key2 = twin = 0; fresh = true; leaf0 = false;
         for (uint32_t& x : q) x = 0;
         for (uint32_t& x : id) x = 0;
     }
@@ -175,7 +176,7 @@ struct WindowPacker {
         const uint32_t rel = (gl - bs) & 15;
         const bool live = on && t < T;
         if (live && fresh) {
-            prim = P[t];
+            prim = P[t] & ~kLeafStart; leaf0 = (P[t] & kLeafStart) != 0;
             if constexpr (kIdx) {
                 for (int c = 0; c < 3; ++c) id[c] = __ldg(vix + 3 * (size_t)prim + c);
                 for (int c = 0; c < 3; ++c) for (int x = 0; x < 3; ++x) q[3 * c + x] = __float_as_uint(__ldg(v + 3 * (size_t)id[c] + x));
@@ -199,6 +200,8 @@ struct WindowPacker {
                         widths(d, pd, shift, k, w);
         const uint32_t ksum = k[0] + k[1] + k[2], triBits = 2 + rel * (kTriEntryBits + w);
         // shared vertices and the block's end
+        if constexpr (kIdx)
+            if (!__any_sync(kFull, live && (id[0] | id[1] | id[2]) >> kIdBits)) { findAtOnce(on, live, bs, gl, rel, ksum, triBits); return; }
         ix = 0; mineNew = 0; nt = 0;  // my corners' pool ids; which of them are new vertices; triangles in the block
         uint32_t hit[3];                       // per corner, its first match in an earlier triangle: pool id | triangle << 4 | corner << 8, or kInvalid
         const uint32_t tw = rel ? twin : 0;    // (a block's first triangle always stores three vertices)
@@ -244,11 +247,42 @@ struct WindowPacker {
             if (on && rel < nt)
                 for (int c = 0; c < 3; ++c)
                     if (hit[c] != kInvalid) {
-                        const float* o = v + 9 * (size_t)P[bs + (hit[c] >> 4 & 15)] + 3 * (hit[c] >> 8);
+                        const float* o = v + 9 * (size_t)(P[bs + (hit[c] >> 4 & 15)] & ~kLeafStart) + 3 * (hit[c] >> 8);
                         wrong |= ((q[3 * c] ^ __float_as_uint(__ldg(o))) | (q[3 * c + 1] ^ __float_as_uint(__ldg(o + 1))) | (q[3 * c + 2] ^ __float_as_uint(__ldg(o + 2)))) != 0;
                     }
             if (!__any_sync(kFull, wrong)) break;
         }
+    }
+    // Vertex ids, all 16 triangles at once: tab (32 shared words, set by the caller) keeps each id's first user, id << 6 | triangle << 2 | corner. Build -10 to -12%
+    // against the turns in find(), same blocks. A window with an id of 2^26 or more takes the turns.
+#ifndef QPLOC_ID_BITS
+#define QPLOC_ID_BITS 26  // fewer: a test of that fallback
+#endif
+    static constexpr uint32_t kIdBits = QPLOC_ID_BITS, kTabBits = 5;  // (64 entries: 2 points slower)
+    uint32_t* tab;
+    __device__ __forceinline__ void findAtOnce(bool on, bool live, uint32_t bs, uint32_t gl, uint32_t rel, uint32_t ksum, uint32_t triBits) {
+        constexpr uint32_t N = 1u << kTabBits;
+        uint32_t todo = live ? 7 : 0, first[3] = {0, 0, 0};
+        for (uint32_t round = 0; __any_sync(kFull, todo != 0); ++round) {  // two ids on one entry: the smaller wins, the other goes again with another hash
+            for (uint32_t i = gl; i < N; i += kGroup) tab[i] = kInvalid;
+            __syncwarp();
+            auto at = [&](uint32_t x) { return round ? x * (0x9E3779B1u + 0x3C6EF372u * round) >> (32 - kTabBits) : x & (N - 1); };
+            for (int c = 0; c < 3; ++c) if (todo >> c & 1) atomicMin(&tab[at(id[c])], id[c] << 6 | rel << 2 | c);
+            __syncwarp();
+            for (int c = 0; c < 3; ++c)
+                if (todo >> c & 1) { const uint32_t e = tab[at(id[c])]; if (e >> 6 == id[c]) { first[c] = e & 63; todo &= ~(1u << c); } }
+            __syncwarp();
+        }
+        const uint32_t turn = bs & 15, below = (1u << rel) - 1;
+        auto inOrder = [&](bool b) { const uint32_t m = gBallot(b); return (m | m << 16) >> turn & 0xffffu; };  // bit = position in the window
+        uint32_t np = 0, add = 0, own = 0;
+        mineNew = 0;
+        for (int c = 0; c < 3; ++c) { const bool nw = live && (!rel || first[c] == (rel << 2 | c)); np += __popc(inOrder(nw) & below); mineNew |= (uint32_t)nw << c; }
+        for (int c = 0; c < 3; ++c) if (mineNew >> c & 1) own |= (np + add++ & 15) << (4 * c);
+        ix = own;
+        for (int c = 0; c < 3; ++c) { const uint32_t o = gShfl(own, (bs + (first[c] >> 2)) & 15); if (!(mineNew >> c & 1)) ix |= (o >> (4 * (first[c] & 3)) & 15) << (4 * c); }
+        const uint32_t all = np + add;
+        nt = __ffs(~inOrder(on && live && all <= (uint32_t)kGroup && (all - 1) * ksum + triBits <= 864)) - 1;
     }
     __device__ __forceinline__ void write(bool go, uint32_t* buf, uint32_t bs, uint32_t gl, uint32_t cls) {  // buf: 32 shared words
         const uint32_t rel = (gl - bs) & 15;
@@ -305,7 +339,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                                                      const float* __restrict__ v, uint32_t cls, uint32_t* counters,
                                                      uint32_t* out, uint32_t capUnits, uint32_t n,
                                                      float ovW,    // > 0: open by area + ovW x overlap with the other children
-                                                     const uint32_t* __restrict__ vix) {  // kIdx: 3 vertex indices per triangle into v
+                                                     const uint32_t* __restrict__ vix,  // kIdx: 3 vertex indices per triangle into v
+                                                     uint32_t shards) {
     __shared__ uint32_t sPrim[kGroupsPerBlock][kMaxStream];
     __shared__ uint32_t sW[kGroupsPerBlock][32];
     __shared__ uint32_t sBlk[kGroupsPerBlock][kStage][32];
@@ -313,7 +348,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
     uint32_t* P = sPrim[grp];
     uint32_t* SW = sW[grp];
     volatile uint64_t* vslots = slots;
-    volatile uint32_t* vdone = counters + cPrimsDone;
+    volatile uint32_t* vcount = counters;
+    const uint32_t shard = shardAt(myShard(shards));
 
     uint64_t item = kInvalid64;
     uint32_t ticket = 0, backoff = 32;
@@ -322,19 +358,23 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         // ---- get an item (all collectives at warp level: the two groups may be in different states)
         const bool want = !finished && item == kInvalid64;
         const bool needTicket = want && !hasTicket;
+        const uint32_t tm = __ballot_sync(kFull, needTicket && gl == 0);  // one atomic for both groups, here and below
         uint32_t tk = 0;
-        if (needTicket && gl == 0) tk = atomicAdd(&counters[cTicket], 1);
-        tk = gShfl(tk, 0);
+        if (lane == 0 && tm) tk = atomicAdd(&counters[cTicket], __popc(tm));
+        tk = __shfl_sync(kFull, tk, 0) + ((lane & 16) && (tm & 1));
         if (needTicket) { ticket = tk; hasTicket = true; if (tk >= maxSlots(n)) finished = true; }  // no item reaches a slot past maxSlots
         const bool poll = want && !finished;
         unsigned long long e = kInvalid64;
         uint32_t d = 0;
         if (poll && gl == 0) {
             e = vslots[ticket];
-            if (e == kInvalid64) { __threadfence(); d = *vdone; }  // slot read first: see the comment above
         }
         e = gShfl64(e, 0);
-        d = gShfl(d, 0);
+        if (__any_sync(kFull, poll && e == kInvalid64)) {
+            __threadfence();  // slot read first: see the comment above
+            if (poll) for (uint32_t s = gl; s < shards; s += kGroup) d += vcount[shardAt(s) + sDone];
+            for (int o = 8; o; o >>= 1) d += __shfl_xor_sync(kFull, d, o, kGroup);
+        }
         if (poll) {
             if (e != kInvalid64) { item = e; hasTicket = false; }
             else if (d >= n) finished = true;
@@ -364,7 +404,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             auto setKid = [&](uint32_t x) {
                 kid = x;
                 ar = -1.0f;
-                const Node& nd = nodes[x];
+                Node nd;
+                if (x < n) leafBox<kIdx>(v, vix, x, nd.lo, nd.hi); else nd = nodes[x];
                 if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
                 kc = x < n ? 1 : cnt[x];
                 if (kc > kMaxLeaf) ar = halfArea(nd.lo, nd.hi);
@@ -425,12 +466,13 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             __syncwarp();
         }
         uint32_t base = 0, extra = 0;
-        if (active && gl == 0 && nInt) {
-            base = atomicAdd(&counters[cAlloc], nInt);
-            if (nInt > 1) extra = atomicAdd(&counters[cSlots], nInt - 1);
+        const uint32_t nOther = __shfl_xor_sync(kFull, nInt, 16), xInt = nInt ? nInt - 1 : 0, xOther = nOther ? nOther - 1 : 0;  // the warp's other group
+        if (lane == 0 && nInt + nOther) {
+            base = atomicAdd(&counters[cAlloc], nInt + nOther);
+            if (xInt + xOther) extra = atomicAdd(&counters[cSlots], xInt + xOther);
         }
-        base = gShfl(base, 0);
-        extra = gShfl(extra, 0);
+        base = __shfl_sync(kFull, base, 0) + (lane & 16 ? nOther : 0);
+        extra = __shfl_sync(kFull, extra, 0) + (lane & 16 ? xOther : 0);
         const uint32_t firstInt = nInt ? base : kInvalid;
         unsigned long long mine = kInvalid64;
         if (isInt) {
@@ -449,9 +491,9 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         const bool leafKid = active && gl < numKids && (kid & kLeafBit);
         const uint32_t kv = kid & ~kLeafBit;
         if (leafKid) lp = kv < n ? 1 : cnt[kv];
-        for (int o = 8; o; o >>= 1) lp += __shfl_xor_sync(kFull, lp, o, kGroup);
+        for (int o = 16; o; o >>= 1) lp += __shfl_xor_sync(kFull, lp, o);
         __threadfence();
-        if (active && gl == 0 && lp) atomicAdd(&counters[cPrimsDone], lp);
+        if (lane == 0 && lp) atomicAdd(&counters[shard + sDone], lp);
 
         // ---- encode. Leaf triangles of my slot, in order (<= kMaxLeaf: a register stack and list).
         uint32_t p[kMaxLeaf] = {}, pc = 0;
@@ -486,12 +528,12 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         const uint32_t off = incl - pc;            // my leaf's first stream position
         const uint32_t T = gShfl(incl, kGroup - 1);  // triangles in the stream
 #pragma unroll
-        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k];
+        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k] | (k == 0 ? kLeafStart : 0);
         __syncwarp();
         for (int s = 0; s < kSlots; ++s) {  // warm L1 with my triangles; the packing loop loads them
             const uint32_t t = gl + kGroup * s;
             if (t < T) {
-                const uint32_t e = P[t];
+                const uint32_t e = P[t] & ~kLeafStart;
                 if constexpr (kIdx) {  // load the indices now (L1 for the packing), prefetch their vertices
                     for (int c = 0; c < 3; ++c) {
                         const float* src = v + 3 * (size_t)__ldg(vix + 3 * (size_t)e + c);
@@ -511,12 +553,18 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         bool overflow = false, fitsOut = false;  // overflow: more blocks than the staging holds; pass 1 packs those from `tail` on
         uint32_t* blocksOut = out;
         WindowPacker<kIdx> pk;
+        pk.tab = SW;  // (written by the packing only after a find)
         for (int pass = 0; pass < 2; ++pass) {
             bool on = pass == 0 ? T > 0 : overflow && fitsOut;
             uint32_t bs = pass == 0 ? 0 : tail, blk = pass == 0 ? 0 : kStage;
             pk.begin(bs, gl);
             while (__any_sync(kFull, on)) {
                 pk.find(on, bs, T, gl, P, v, vix);
+                {  // Leaves stay whole: a block that would end inside a leaf ends before that leaf (unless it holds nothing else). A ray then reads one block per leaf,
+                   // not about 1.4: rays -4% on average for 5 to 11% more blocks.
+                    const uint32_t b = gBallot(on && pk.t < T && pk.leaf0), m = ((b | b << 16) >> (bs & 15)) & ((1u << pk.nt) - 1) & 0xfffeu;  // leaf starts in the block
+                    if (on && m && bs + pk.nt < T && !(P[bs + pk.nt] & kLeafStart)) pk.nt = 31 - __clz(m);
+                }
                 // write the block
                 const bool go = on && (pass == 1 || blk < (uint32_t)kStage);
                 if (__any_sync(kFull, go)) {
@@ -536,8 +584,9 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             if (pass == 1) break;
             // Claim this complet's blocks (from the shared allocator: right after whatever came last) and copy the staged ones.
             numBlocks = starts.count();
-            if (gl == 0 && numBlocks) { first = atomicAdd(&counters[cAlloc], numBlocks); atomicAdd(&counters[cBlocks], numBlocks); }
-            first = gShfl(first, 0);
+            const uint32_t bOther = __shfl_xor_sync(kFull, numBlocks, 16);
+            if (lane == 0 && numBlocks + bOther) { first = atomicAdd(&counters[cAlloc], numBlocks + bOther); atomicAdd(&counters[shard + sBlocks], numBlocks + bOther); }
+            first = __shfl_sync(kFull, first, 0) + (lane & 16 ? bOther : 0);
             blocksOut = out + (size_t)first * 32;
             fitsOut = (uint64_t)first + numBlocks <= capUnits && c < capUnits;  // else: count only
             if (active && gl == 0 && !fitsOut) atomicExch(&counters[cOverflow], 1u);
@@ -560,7 +609,8 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             if (gl < kWide) {
                 uint32_t r0 = 0, r1 = kEmptySlotZlo;
                 if (gl < numKids) {
-                    const Node ch = nodes[kv];
+                    Node ch;
+                    if (kv < n) leafBox<kIdx>(v, vix, kv, ch.lo, ch.hi); else ch = nodes[kv];
                     uint32_t q[6];
                     for (int a = 0; a < 3; ++a) {
                         if (!ex[a]) { q[2 * a] = 0; q[2 * a + 1] = 255; continue; }

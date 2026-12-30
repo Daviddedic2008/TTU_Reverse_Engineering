@@ -4,7 +4,8 @@
 
 namespace ttu::hploc {
 
-__global__ void initKernel(uint32_t* counters, uint32_t n) {
+__global__ void initKernel(uint32_t* counters, uint32_t n) {  // one block of 32 + shards threads
+    if (threadIdx.x >= 32) for (uint32_t k = 0; k < sCount; ++k) counters[shardAt(threadIdx.x - 32) + k] = 0;
     if (threadIdx.x < 3) counters[cBounds + threadIdx.x] = kInvalid;      // min (ordered)
     else if (threadIdx.x < 6) counters[cBounds + threadIdx.x] = 0;        // max (ordered)
     if (threadIdx.x == 6) counters[cNodes] = n;
@@ -24,6 +25,7 @@ template <bool kIdx>
 __global__ void __launch_bounds__(kBlock) boundsKernel(const float* __restrict__ v, uint32_t n, uint32_t* counters,
                                                        Node* nodes, float* cen, const uint32_t* __restrict__ ix) {
     __shared__ __align__(16) float sh[kIdx ? 1 : 9 * kBlock];
+    __shared__ float sb[6][kBlock / 32];
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     float tl[9];
     const float* t = tl;
@@ -49,22 +51,35 @@ __global__ void __launch_bounds__(kBlock) boundsKernel(const float* __restrict__
             c[a] = fminf(c[a], __shfl_xor_sync(kFull, c[a], o));
             C[a] = fmaxf(C[a], __shfl_xor_sync(kFull, C[a], o));
         }
-    if ((threadIdx.x & 31) == 0)
-        for (int a = 0; a < 3; ++a) {
-            atomicMin(&counters[cBounds + a], orderedBits(c[a]));
-            atomicMax(&counters[cBounds + 3 + a], orderedBits(C[a]));
-        }
+    if ((threadIdx.x & 31) == 0) for (int a = 0; a < 3; ++a) { sb[a][threadIdx.x >> 5] = c[a]; sb[3 + a][threadIdx.x >> 5] = C[a]; }
+    __syncthreads();
+    if (threadIdx.x < 6) {  // one atomic per bound and block
+        const uint32_t k = threadIdx.x;
+        float b = sb[k][0];
+        for (int w = 1; w < kBlock / 32; ++w) b = k < 3 ? fminf(b, sb[k][w]) : fmaxf(b, sb[k][w]);
+        if (k < 3) atomicMin(&counters[cBounds + k], orderedBits(b)); else atomicMax(&counters[cBounds + k], orderedBits(b));
+    }
 }
 
-// 30-bit Morton code of point c in the centroid bounds: 10 bits per axis, x highest of each triple.
+// 32-bit Morton code of point c in the centroid bounds. The first 2 bits halve the longest side, twice (the second time whichever is longest
+// then); the other 30 are 10 per axis inside that part, x highest of each triple. The sort's 4 passes of 8 bits take 32 as fast as 30.
 __device__ __forceinline__ uint32_t mortonCode(const float c[3], const uint32_t* counters) {
-    uint32_t code = 0;
+    float u[3], side[3];
     for (int a = 0; a < 3; ++a) {
-        const float lo = fromOrdered(counters[cBounds + a]), hi = fromOrdered(counters[cBounds + 3 + a]);
-        const float u = hi > lo ? (c[a] - lo) / (hi - lo) : 0.5f;
-        const uint32_t q = (uint32_t)fminf(fmaxf(u * 1024.0f, 0.0f), 1023.0f);
-        code |= spread10(q) << (2 - a);
+        const float lo = fromOrdered(counters[cBounds + a]);
+        side[a] = fromOrdered(counters[cBounds + 3 + a]) - lo;
+        u[a] = side[a] > 0 ? fminf(fmaxf((c[a] - lo) / side[a], 0.0f), 1.0f) : 0.5f;
     }
+    uint32_t code = 0;
+    for (int k = 0; k < 2; ++k) {
+        const int a = side[0] >= side[1] ? (side[0] >= side[2] ? 0 : 2) : (side[1] >= side[2] ? 1 : 2);
+        const bool up = u[a] >= 0.5f;
+        code = code << 1 | (uint32_t)up;
+        u[a] = 2 * u[a] - (up ? 1.0f : 0.0f);
+        side[a] *= 0.5f;
+    }
+    code <<= 30;
+    for (int a = 0; a < 3; ++a) code |= spread10((uint32_t)fminf(u[a] * 1024.0f, 1023.0f)) << (2 - a);
     return code;
 }
 

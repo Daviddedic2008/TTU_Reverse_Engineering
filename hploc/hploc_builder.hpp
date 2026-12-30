@@ -1,14 +1,14 @@
 // H-PLOC builder: the whole BVH build on the GPU, straight into the SM89 RT-core format.
 //
 // Core pipeline (hploc_builder.cu, build()), all on one stream, no host round trips:
-//   1. setup     kernels/setup.cuh     scene bounds and centroids, then a 30-bit Morton code per triangle
-//   2. sort      CUB radix sort of (code, triangle ID); the sorted IDs are the cluster list
+//   1. setup     kernels/setup.cuh     scene bounds and centroids, then a 32-bit Morton code per triangle
+//   2. sort      CUB radix sort (merge sort from 4,865 to 80,000 triangles) of (code, triangle ID); the sorted IDs are the cluster list
 //   3. H-PLOC    kernels/hploc.cuh     (Benthin, Meister et al., HPG 2024) the binary BVH: an implicit
 //                LBVH climb (Apetrei 2014) that runs PLOC (radius 8) on any Morton range over 16 clusters
 //   4. collapse  kernels/collapse.cuh  binary tree -> 12-wide complets, greedily opening the largest
 //                child (QPLOC: plus its overlap with the others), and the leaves' triangles packed into blocks, in one persistent kernel
-//   Leaf size: kMaxLeaf in kernels/common.cuh (-DHPLOC_MAX_LEAF=n), default 8, the measured sweet
-//   spot (10: diminishing returns; past 10 a small trace gain for much slower builds)
+//   Leaf size: kMaxLeaf in kernels/common.cuh (-DHPLOC_MAX_LEAF=n), default 10. A leaf is never
+//   cut across two blocks if it fits one.
 //
 // Pass bvh() (tagged as usual) straight to the patched TTU kernel.
 #pragma once
@@ -90,12 +90,15 @@ private:
     float* cen_ = nullptr;          // centroids (setup)
     uint64_t* slots_ = nullptr;     // collapse work slots
     uint32_t* info_ = nullptr;      // per complet: parent | slot in parent << 28
-    void* nodes_ = nullptr;         // binary nodes, 2n
+    void* nodes_ = nullptr;         // binary nodes: merges only if compact_, else 2n
+    uint32_t* starts_ = nullptr;    // refit: complets without internal children
+    bool compact_ = false;          // QPLOC and H-PLOC: arrays share memory (hploc_builder.cu)
     uint32_t *cnt_ = nullptr, *clusters_ = nullptr, *parent_ = nullptr;
     uint32_t* counters_ = nullptr;
     void* cubTemp_ = nullptr;
     size_t cubTempBytes_ = 0;
     int collapseBlocks_ = 0, refitBlocks_ = 0, repackBlocks_ = 0;
+    int shards_ = 1;         // split counters: their number grows with the card (kernels/common.cuh)
     uint32_t built_ = 0;     // triangles in the current tree
     bool prepared_ = false;  // refit lists made for this tree
     // FPLOC: packed blocks waiting for their place in the tree, and their runs' boxes

@@ -1,6 +1,6 @@
 // H-PLOC builder vs OptiX fast build: build time, then RT-core trace time of both trees.
 //
-//   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--qploc | --fploc] [--indexed] [--overlap w] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B]
+//   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--qploc | --fploc] [--indexed] [--overlap w] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B] [--suite seed]
 //         [--cam ex ey ez tx ty tz ux uy uz fov | --views file [--depth dir]]
 //
 // Scenes: .bin = float32, 9 per triangle; otherwise text, 9 numbers per line. Ray sets: ortho (a
@@ -15,6 +15,7 @@
 // whose hit or t differs from OptiX's tree.
 //
 //   nvcc -O3 -std=c++17 -arch=sm_89 -I"<OptiX SDK>/include" bench/bench.cu hploc_builder.cu -o bench.exe -lcuda -ladvapi32
+//   Linux: remote/build.sh
 #define NOMINMAX
 
 #include <cuda.h>
@@ -40,6 +41,10 @@
 #include "../optix_vertex16.cuh"
 #include <sutil/vec_math.h>
 #include <optixPathTracer.h>  // OptiX SDK sample (Params, HitGroupData, payload semantics); -I<SDK>/SDK/optixPathTracer
+
+#ifndef _WIN32
+#define _ftelli64 ftello
+#endif
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
     fprintf(stderr, "CUDA %s: %s (line %d)\n", #x, cudaGetErrorString(e_), __LINE__); exit(2); } } while (0)
@@ -88,6 +93,7 @@ static std::vector<float> loadScene(const std::string& name) {
     return v;
 }
 
+static float g_jit[2] = {0.5f, 0.5f};  // where in its pixel a camera ray goes (--suite: by seed)
 static void normalize(float* x) { const float l = std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]); for (int k = 0; k < 3; ++k) x[k] /= l; }
 
 // Pinhole camera, square image of side x side: eye e, forward f, up hint up, vertical FOV in degrees.
@@ -100,7 +106,7 @@ static void pinhole(std::vector<float>& out, const float e[3], const float fwd[3
     const float th = std::tan(0.5f * fov * 3.14159265f / 180.0f);
     for (int j = 0; j < side; ++j)
         for (int i = 0; i < side; ++i) {
-            const float x = ((i + 0.5f) / side * 2 - 1) * th, y = (1 - (j + 0.5f) / side * 2) * th;
+            const float x = ((i + g_jit[0]) / side * 2 - 1) * th, y = (1 - (j + g_jit[1]) / side * 2) * th;
             float d[3] = {f[0] + x * r[0] + y * u[0], f[1] + x * r[1] + y * u[1], f[2] + x * r[2] + y * u[2]};
             normalize(d);
             out.insert(out.end(), {e[0], e[1], e[2], 0.0f, d[0], d[1], d[2], tmax});
@@ -188,7 +194,7 @@ __global__ void pinholeKernel(float* rays, Cam c, int side) {
 // Secondary rays from hits (wavefront path tracer step): for every ray that hit, a diffuse bounce ray
 // (cosine-weighted about the normal, facing the incoming ray) and, if the surface faces the sun, a
 // shadow ray toward it; both start just off the surface and are compacted (atomic counters).
-__device__ inline uint32_t pcg(uint32_t v) { v = v * 747796405u + 2891336453u; v = ((v >> ((v >> 28) + 4)) ^ v) * 277803737u; return (v >> 22) ^ v; }
+__host__ __device__ inline uint32_t pcg(uint32_t v) { v = v * 747796405u + 2891336453u; v = ((v >> ((v >> 28) + 4)) ^ v) * 277803737u; return (v >> 22) ^ v; }
 __device__ __forceinline__ void bounceRay(const float* r, uint32_t hit, float t, const float* tri, float eps, uint32_t id, uint32_t seed, float3& o, float3& nn, float3& w) {
     const float3 d = make_float3(r[4], r[5], r[6]);
     const float3 p = make_float3(r[0] + t * d.x, r[1] + t * d.y, r[2] + t * d.z);
@@ -223,6 +229,25 @@ __global__ void spawnKernel(const float* rays, const uint32_t* hit, const float*
         float* os = shadow + 8 * (size_t)atomicAdd(&counts[1], 1);
         os[0] = o.x; os[1] = o.y; os[2] = o.z; os[3] = 0.0f; os[4] = sun.x; os[5] = sun.y; os[6] = sun.z; os[7] = tmax;
     }
+}
+// --suite: rays of one kind from every hit (0 bounce, 1 shadow toward L with a 0.3 degree spread, 2 ambient occlusion), each kept with probability keep, appended
+// to out (nullptr: only count).
+__global__ void suiteKernel(const float* rays, const uint32_t* hit, const float* dist, int n, const float* tri, float eps, int kind, float3 L, float tmax, uint32_t seed, float keep, float* out, int cap, int* count) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n || hit[i] == 0xffffffffu) return;
+    float3 o, nn, w;
+    bounceRay(rays + 8 * (size_t)i, hit[i], dist[i], tri, eps, i, seed, o, nn, w);
+    if (kind == 1) {
+        if (nn.x * L.x + nn.y * L.y + nn.z * L.z <= 0) return;
+        w = make_float3(L.x + 0.005f * w.x, L.y + 0.005f * w.y, L.z + 0.005f * w.z);
+        const float l = rsqrtf(w.x * w.x + w.y * w.y + w.z * w.z); w = make_float3(w.x * l, w.y * l, w.z * l);
+        if (nn.x * w.x + nn.y * w.y + nn.z * w.z <= 0) w = L;
+    }
+    if (out && (pcg(pcg(i) ^ (seed * 2654435761u)) & 0xffffff) >= keep * 16777216.0f) return;
+    const int j = atomicAdd(count, 1);
+    if (!out || j >= cap) return;
+    float* q = out + 8 * (size_t)j;
+    q[0] = o.x; q[1] = o.y; q[2] = o.z; q[3] = 0.0f; q[4] = w.x; q[5] = w.y; q[6] = w.z; q[7] = tmax;
 }
 // --fan F: F bounce rays from every camera hit. Ray first + j of nHits x F: grouped = all F of a hit side by side, else one per hit, F times over.
 __global__ void fanKernel(const float* rays, const uint32_t* hit, const float* dist, const int* list, int nHits, int F, bool grouped, long long first, int n, const float* tri, float eps, float tmax, uint32_t seed, float* out) {
@@ -311,13 +336,15 @@ __global__ void spinKernel(long long cycles) {
     while (clock64() - t0 < cycles) {}
 }
 static void warmClocks() {
+    static int blocks = 0;
+    if (!blocks) { int d = 0; CK(cudaGetDevice(&d)); CK(cudaDeviceGetAttribute(&blocks, cudaDevAttrMultiProcessorCount, d)); blocks = std::max(64, 4 * blocks); }  // every SM busy
     static bool woken = false;  // the first time, about 2 s of compute and memory traffic: loading a scene leaves the GPU idle, and
     for (int i = 0; i < 12 && !woken; ++i) {  // 0.15 s of spinning left whichever builder was timed first up to 25% slow (dragon)
-        spinKernel<<<64, 128>>>(300000000ll);
+        spinKernel<<<blocks, 128>>>(300000000ll);
         for (int k = 0; k < 40; ++k) flushL2();
     }
     woken = true;
-    spinKernel<<<64, 128>>>(300000000ll);
+    spinKernel<<<blocks, 128>>>(300000000ll);
     CK(cudaDeviceSynchronize());
 }
 static float median(std::vector<float> v) { std::sort(v.begin(), v.end()); return v[v.size() / 2]; }
@@ -397,7 +424,7 @@ int main(int argc, char** argv) {
     const std::string sceneName = argv[1];
     int nrays = 1 << 20;
     ttu::HplocOptions opt;
-    opt.outputBytesPerTri = 96.0f;
+    opt.outputBytesPerTri = 54.0f;  // as OptiX fast build reserves
     std::vector<View> views;
     std::string depthDir;
     float cam[10];
@@ -409,6 +436,7 @@ int main(int argc, char** argv) {
     bool fplocMode = false;  // --fploc: the fast-build preset (HplocOptions::fploc)
     bool qplocMode = false;  // --qploc: the quality preset (HplocOptions::qploc)
     bool useOptix = false;  // --optix (with --flyhot): trace via optixTrace (bench_rt.optixir next to the cubin)
+    int suite = -1;  // --suite SEED: per view about 1M rays of each kind (camera, ambient occlusion, shadow, bounce 1-3), new rays for every seed
     int fan = 0;  // --fan F: per view, F bounce rays from every camera hit, all trees, in both launch orders
     int bounces = 0;  // --bounces B: primary + B diffuse bounces + shadow rays per hit, per view (or default camera)  // --flyhot laps: each BVH flies the whole --views path on its own, caches hot
     for (int a = 3; a < argc; ++a) {
@@ -426,6 +454,7 @@ int main(int argc, char** argv) {
         else if (s == "--order" && a + 1 < argc) order = argv[++a];
         else if (s == "--flyhot" && a + 1 < argc) flyLaps = atoi(argv[++a]);
         else if (s == "--bounces" && a + 1 < argc) bounces = atoi(argv[++a]);
+        else if (s == "--suite" && a + 1 < argc) suite = atoi(argv[++a]);
         else if (s == "--fan" && a + 1 < argc) fan = atoi(argv[++a]);
         else if (s == "--optix") useOptix = true;
         else if (s == "--pathtrace" && a + 2 < argc) { useOptix = true; ptFrames = atoi(argv[++a]); ptSpp = atoi(argv[++a]); }
@@ -809,7 +838,7 @@ int main(int argc, char** argv) {
     Retry retry;
     retry.fn = fn; retry.nTri = n; retry.on = !getenv("BENCH_NORETRY");
 
-    if (bounces > 0 || fan > 0) {
+    if (bounces > 0 || fan > 0 || suite >= 0) {
         // Path-tracer workload. Per view: primary rays, then from fast build's hits a shadow set and a
         // bounce set; repeat from the bounce set B times. All BVHs trace the same ray sets. Then per BVH
         // (in --order): one untimed pass over all sets, 5 timed laps (event-timed launches, no flushes:
@@ -841,10 +870,68 @@ int main(int argc, char** argv) {
         auto finish = [&](CUdeviceptr root, float* rays, int nr) { return retry.finish((unsigned long long)root, rays, dHit, dDist, dU, dV, nr); };
         struct Set { std::string name; float* d; int n; };
         printf("\nBOUNCES %d diffuse bounces + shadow rays (sun), %d timed laps per BVH, hot\n", bounces, laps);
+        if (suite >= 0) { g_jit[0] = (pcg(2 * suite + 1) & 0xffff) / 65536.0f; g_jit[1] = (pcg(2 * suite + 2) & 0xffff) / 65536.0f; }
         std::vector<Rays> prim;
         for (Rays& rs : makeRays(verts, nrays, views, camSet ? cam : nullptr)) if (rs.name != "ortho") prim.push_back(std::move(rs));
         std::vector<cudaEvent_t> ev;
         uint32_t seed = 1;
+        if (suite >= 0) {
+            // Per view and kind one batch of about 1M rays (at least 1M unless the view has under 4000 hits): hits are reused with new random numbers until there
+            // are enough, then thinned evenly. Every tree traces the same batch: order A B, then B A, each time one untimed trace and 4 timed; median of the 8.
+            const int cap = nrays, target = (int)(0.9565 * nrays), maxPass = 256;  // (the rays argument; 1M by default, more for a big card)
+            int batch = suite;
+            std::vector<size_t> T; bool raw = false;
+            for (const Tree& t : trees) raw = raw || t.name == "optix_uncompacted";
+            for (size_t b : tracePerm) if (!raw || trees[b].name != "optix_fast_build") T.push_back(b);  // the uncompacted fast-build tree stands for both (same speed)
+            for (size_t b : T) if (trees[b].name == "optix_uncompacted") ref = b;
+            float3 Ls[4] = {make_float3(0.35f, 1.0f, 0.25f), make_float3(-0.6f, 0.8f, 0.4f), make_float3(0.7f, 0.45f, -0.6f), make_float3(-0.5f, 0.3f, -0.8f)};
+            for (float3& q : Ls) { const float l = 1 / std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z); q = make_float3(q.x * l, q.y * l, q.z * l); }
+            struct Hits { float* rays; uint32_t* hit; float* dist; int n; } H[2]; float *cur, *rt; uint32_t* rh; int* cc;
+            for (Hits& h : H) { CK(cudaMalloc((void**)&h.rays, cap * 32ull)); CK(cudaMalloc((void**)&h.hit, cap * 4ull)); CK(cudaMalloc((void**)&h.dist, cap * 4ull)); h.n = 0; }
+            CK(cudaMalloc((void**)&cur, cap * 32ull)); CK(cudaMalloc((void**)&rt, cap * 4ull)); CK(cudaMalloc((void**)&rh, cap * 4ull)); CK(cudaMalloc((void**)&cc, 8));
+            auto measure = [&](const char* view, const char* kind, int passes, int nr, Hits* keepHits) {
+                if (!nr) { printf("  SUITE %s %s none\n", view, kind); return; }
+                trace(trees[ref].root, cur, nr); finish(trees[ref].root, cur, nr);
+                CK(cudaMemcpy(rh, dHit, nr * 4ull, cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(rt, dDist, nr * 4ull, cudaMemcpyDeviceToDevice));
+                if (keepHits) { CK(cudaMemcpy(keepHits->rays, cur, nr * 32ull, cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(keepHits->hit, dHit, nr * 4ull, cudaMemcpyDeviceToDevice)); CK(cudaMemcpy(keepHits->dist, dDist, nr * 4ull, cudaMemcpyDeviceToDevice)); keepHits->n = nr; }
+                std::vector<std::vector<float>> ms(trees.size()); ++batch;
+                for (int half = 0; half < 2; ++half)
+                    for (size_t k = 0; k < T.size(); ++k) {
+                        const size_t b = T[(batch + half) & 1 ? T.size() - 1 - k : k];
+                        trace(trees[b].root, cur, nr); CK(cudaDeviceSynchronize());
+                        for (int lap = 0; lap < 4; ++lap) { tm.start(); trace(trees[b].root, cur, nr); ms[b].push_back(tm.stop()); }
+                        if (half) {
+                            const int open = finish(trees[b].root, cur, nr); int c[2]; CK(cudaMemset(cc, 0, 8)); compareKernel<<<(nr + 255) / 256, 256>>>(dHit, dDist, rh, rt, nr, cc); CK(cudaMemcpy(c, cc, 8, cudaMemcpyDeviceToHost));
+                            printf("  SUITE %s %s %s rays %d passes %d hits %d ms %.5f differ %d unfinished %d\n", view, kind, trees[b].name.c_str(), nr, passes, c[0], median(ms[b]), c[1], open);
+                        }
+                    }
+            };
+            int passes = 0;
+            auto fill = [&](const Hits& h, int kind, int light, float tm_) {  // cur = the next batch; returns its size
+                int have[4] = {}, L = kind == 1 ? 4 : 1; long long sum = 0;
+                for (int l = 0; l < L; ++l) { CK(cudaMemset(cc, 0, 8)); suiteKernel<<<(h.n + 255) / 256, 256>>>(h.rays, h.hit, h.dist, h.n, dTri, eps, kind, Ls[(light + l) & 3], tm_, 0, 1.0f, nullptr, cap, cc); CK(cudaMemcpy(&have[l], cc, 4, cudaMemcpyDeviceToHost)); }
+                for (passes = 0; passes < maxPass && sum < target; ++passes) sum += have[passes % L];
+                if (!sum) return 0;
+                const float keep = sum > target ? (float)((double)target / sum) : 1.0f; CK(cudaMemset(cc, 0, 8));
+                for (int q = 0; q < passes; ++q) suiteKernel<<<(h.n + 255) / 256, 256>>>(h.rays, h.hit, h.dist, h.n, dTri, eps, kind, Ls[(light + q) & 3], tm_, seed++, keep, cur, cap, cc);
+                int c; CK(cudaMemcpy(&c, cc, 4, cudaMemcpyDeviceToHost)); return std::min(c, cap);
+            };
+            warmClocks();
+            for (size_t v = 0; v < prim.size(); ++v) {
+                const char* nm = prim[v].name.c_str(); const int np = (int)(prim[v].data.size() / 8), light = (int)v + suite; seed = 1 + 1000003u * (uint32_t)suite + 7919u * (uint32_t)v;
+                CK(cudaMemcpy(cur, prim[v].data.data(), np * 32ull, cudaMemcpyHostToDevice));
+                measure(nm, "camera", 1, np, &H[0]);
+                int m = fill(H[0], 2, 0, 0.05f * diag); measure(nm, "ao", passes, m, nullptr);
+                m = fill(H[0], 1, light, tmax); measure(nm, "shadow1", passes, m, nullptr);
+                m = fill(H[0], 0, 0, tmax); measure(nm, "bounce1", passes, m, &H[1]);
+                m = m ? fill(H[1], 1, light, tmax) : 0; measure(nm, "shadow2", passes, m, nullptr);
+                m = H[1].n ? fill(H[1], 0, 0, tmax) : 0; measure(nm, "bounce2", passes, m, &H[0]);
+                m = m ? fill(H[0], 0, 0, tmax) : 0; measure(nm, "bounce3", passes, m, nullptr);
+                H[0].n = H[1].n = 0;
+            }
+            retry.report();
+            return 0;
+        }
         for (const Rays& pr : prim) {
             if (fan > 0) {
                 // batches of up to nrays rays; per batch every tree (order swaps from batch to batch): one untimed trace, 3 timed, median. Same rays for all.

@@ -16,22 +16,16 @@ constexpr uint32_t kFull = 0xffffffffu;
 constexpr uint32_t kThreshold = 16;  // merge threshold: half the warp (paper 3.2)
 constexpr int kRadius = 8;           // nearest-neighbour search radius (paper 4; 16 measured no better)
 // Triangles per wide-tree leaf: the main quality/build-time knob; override with -DHPLOC_MAX_LEAF=n.
-// Measured (RTX 4050 Laptop, 10 scenes, 1M rays; geomean vs OptiX fast build: build | all-rays trace):
-//    4: -24.7% | -5.1%     8: -24.0% | -8.1%   <- default: the sweet spot
-//   10: -20.8% | -8.1%    12: -13.1% | -9.6%
-// 8 gets the gain at almost no build cost (Power Plant 60 views: -4.2% -> -9.0%; tree -45% -> -57%
-// in size); 10 is diminishing returns (no trace gain over 8 here, about 1 point in an earlier run);
-// past 10 the trace gain is small for much slower builds (the stream needs more registers and
-// bitmask words, and 16 was slower to build than OptiX).
+// With leaves kept whole in a block (collapse.cuh), 10 beats 8 (rays -0.7%, build -2%, tree -6% on average) and 12 (too many no longer fit one block).
 // Limit 12: a block always holds >= 2 triangles, so a 12-triangle leaf spans <= 7 blocks, the
 // most a child record can encode (triangleBlocksCovered is 3 bits).
 #ifndef HPLOC_MAX_LEAF
-#define HPLOC_MAX_LEAF 8
+#define HPLOC_MAX_LEAF 10
 #endif
 constexpr uint32_t kMaxLeaf = HPLOC_MAX_LEAF;
 static_assert(kMaxLeaf >= 1 && kMaxLeaf <= 12, "a leaf must fit one child record (see above)");
 constexpr int kWide = 12;            // children per complet
-constexpr int kMortonBits = 30;      // 10 per axis; equal codes keep index order (stable sort)
+constexpr int kMortonBits = 32;      // 10 per axis + 2 for the longest sides (mortonCode); equal codes keep index order (stable sort). 60 bits: build +13 to +35%
 constexpr int kBlock = 128;
 // H-PLOC runs one warp per block: its warps share nothing, and a block's registers stay held until its
 // slowest warp ends. Measured H-PLOC stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
@@ -45,10 +39,22 @@ constexpr uint32_t kBlockUnit = 0xfffffffeu;  // info[] of a triangle block (a c
 constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
 
 // Counter slots in counters_. cAlloc: 128-byte units handed out (complets
-// and blocks, root complet = unit 0).
-enum { cBounds = 0, cNodes = 6, cAlloc, cSlots, cPrimsDone, cTicket, cBlocks, cOverflow, cStage,
+// and blocks, root complet = unit 0). The busy ones each have a 128-byte line of their own: one line takes 1.7 billion atomics/s on the RTX 4050.
+enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cPrimsDone = 128, cTicket = 160, cBlocks = 192, cOverflow = 224, cStage,
        cStarts, cChunk, cRefitTicket, cRepack, cRepackTicket,  // refit
-       cLists, cCount };  // APLOC
+       cLists,  // APLOC
+       cShards = 256 };
+// QPLOC's busiest counters are split, one 128-byte line per kBlocksPerShard running collapse blocks from cShards on: one on the RTX 4050 (140 blocks), more on bigger cards.
+// sDone: triangles in finished leaves; sBlocks: blocks written. Only the sum over the shards counts. They only grow, so a sum read while others still add is
+// never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: H-PLOC +7% to +33%.)
+constexpr int kBlocksPerShard = 160;
+enum { sDone = 0, sBlocks, sCount };
+__host__ __device__ constexpr uint32_t shardAt(uint32_t s) { return cShards + 32 * s; }
+__device__ __forceinline__ uint32_t myShard(uint32_t shards) {
+    uint32_t sm;
+    asm volatile("mov.u32 %0, %%smid;" : "=r"(sm));
+    return sm % shards;
+}
 
 // Binary node, 32 bytes. Leaves are nodes 0..n-1 (node index = left = triangle ID, right =
 // kInvalid); internal nodes are n.. in creation order.
@@ -88,6 +94,19 @@ __device__ __forceinline__ void triBox(const float* t, float lo[3], float hi[3])
         lo[a] = fminf(t[a], fminf(t[3 + a], t[6 + a]));
         hi[a] = fmaxf(t[a], fmaxf(t[3 + a], t[6 + a]));
     }
+}
+// Box of a triangle from its vertices: QPLOC's binary tree stores merges only. kIdx: indexed input (vix: 3 vertex indices per triangle).
+template <bool kIdx>
+__device__ __forceinline__ void leafBox(const float* __restrict__ v, const uint32_t* __restrict__ vix, uint32_t i, float lo[3], float hi[3]) {
+    float t[9];
+    if constexpr (kIdx) {
+        uint32_t j[3];
+        for (int k = 0; k < 3; ++k) j[k] = __ldg(vix + 3 * (size_t)i + k);
+        for (int k = 0; k < 3; ++k) for (int a = 0; a < 3; ++a) t[3 * k + a] = __ldg(v + 3 * (size_t)j[k] + a);
+    } else {
+        for (int k = 0; k < 9; ++k) t[k] = __ldg(v + 9 * (size_t)i + k);
+    }
+    triBox(t, lo, hi);
 }
 
 // Stages the block's triangles (9 floats each) in shared memory with coalesced 16-byte loads and

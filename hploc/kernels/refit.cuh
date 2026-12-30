@@ -298,6 +298,7 @@ __global__ void __launch_bounds__(kBlock) repackKernel(uint32_t* out, uint32_t c
         uint32_t nb = 0, tail = 0, mark = 0, at = first;  // mark: my leaf's end as 16 x block + triangle
         bool ok = active, more = false;
         WindowPacker<kIdx> pk;
+        pk.tab = B;
         for (int pass = 0; pass < 2; ++pass) {
             bool on = pass == 0 ? T > 0 : more && ok;
             uint32_t bs = pass == 0 ? 0 : tail, blk = pass == 0 ? 0 : kStage;
