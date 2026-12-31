@@ -9,7 +9,7 @@
 | `builder/binary_tree.cuh` | binary tree | unchanged |
 | `builder/collapse.cuh` | 12-wide nodes, triangle blocks | indexed input only |
 | `builder/common.cuh` | constants, counters | unused ones removed |
-| `builder/blas.hpp` | the RT core's memory format | `bvh/blas.hpp` without the CPU packer |
+| `builder/blas.hpp` | the RT core's memory format | `rt_format/blas.hpp` without the CPU packer |
 | `sah.py` | SAH of both trees | the SAH part of `qploc/prof/treeprof.cpp`, in Python |
 | `scenes.py` | downloads and converts the scenes | new; same conversion as before |
 | `build.sh` | compiles on Linux | new |
