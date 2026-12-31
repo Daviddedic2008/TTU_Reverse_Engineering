@@ -1,4 +1,9 @@
-# SM89 CPU-BVH to Hardware TTU Pipeline
+# Kernel patcher
+
+Puts raw RT core instructions into compiled CUDA kernels. `patch_ttu_inline.py` patches a full kernel, such as the one in `demos/`; `run_patched.bat` shows
+the patched instructions and runs a kernel. The rest of this page is the first pipeline, on a small test kernel.
+
+## SM89 CPU-BVH to Hardware TTU Pipeline
 
 Pipeline in `TTU_Reverse_Engineering\kernel_patcher\` that builds an SM89-compatible 12-wide BVH on the CPU, compiles a placeholder CUDA kernel, patches native Ada (`sm_89`) Tree Traversal Unit (TTU) instructions into the cubin via **EOSS** (`EOSS_Base/eoss-framework`), traces rays on the GPU via `nvcuda.dll`, and verifies results against a CPU Möller–Trumbore reference.
 

@@ -58,6 +58,6 @@ Tools: `ttu_sweep.py` (bit/byte/root sweeps, logs in `build/sweeps/<time>/`), `t
   copied from Vulkan/OptiX. With zeros the RT core may ignore the ray, fault, or hit the Windows
   GPU watchdog (TDR, a ~2 s display reset).
 - What the root pointer must point at: the complet (default), or a BLAS with a header
-  (`--header ..\run_with_optix\grid8.bin` prepends a driver header patched like `rt_trace` does).
+  (`--header ..\run_with_optix\dumps\grid8.bin` prepends a driver header patched like `rt_trace` does).
 - The TTULD.CLOSE close bit follows the ISA spec (bit 74). EOSS's `ttu_sm120.json` canonical
   sequence has bit 72 set instead.

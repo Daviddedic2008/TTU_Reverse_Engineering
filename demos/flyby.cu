@@ -7,7 +7,7 @@
 //   keys: 1 PLOC  2 fast build  3 fast trace   O TTU kernel / OptiX   S shadows   R unfinished-ray retry   Space pause
 //         + / - speed   Left / Right step   Esc quit
 // Needs ttu_trace_status.cubin (the TTU kernel, exporting result slot 0x380 for the retry) and
-// bench_rt.optixir in ../qploc.
+// bench_rt.optixir in ../qploc/compiled.
 //   nvcc -O3 -std=c++17 -arch=sm_89 -I<OptiX>/include flyby.cu ../qploc/qploc_builder.cu -o flyby.exe
 //        -lcuda -luser32 -lgdi32 -ladvapi32
 #define NOMINMAX
@@ -298,14 +298,14 @@ int main(int argc, char** argv) {
     for (auto& b : bvh) printf("  %-17s build %7.2f ms   %6.1f MB\n", b.name, b.buildMs, b.bytes / 1048576.0);
 
     // trace paths
-    const std::string cubinPath = getenv("FLYBY_CUBIN") ? getenv("FLYBY_CUBIN") : dir + "..\\qploc\\ttu_trace_status.cubin";  // u, v = slot 0x380 w0, w1
+    const std::string cubinPath = getenv("FLYBY_CUBIN") ? getenv("FLYBY_CUBIN") : dir + "..\\qploc\\compiled\\ttu_trace_status.cubin";  // u, v = slot 0x380 w0, w1
     std::ifstream cf(cubinPath, std::ios::binary);
     std::vector<char> cubin((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>());
     if (cubin.empty()) { fprintf(stderr, "cannot read %s\n", cubinPath.c_str()); return 1; }
     CUmodule mod; CUfunction fn;
     CU(cuModuleLoadData(&mod, cubin.data()));
     CU(cuModuleGetFunction(&fn, mod, "ttu_bvh_trace"));
-    const RtPipe rtp = makeRtPipeline(octx, dir + "..\\qploc\\bench_rt.optixir");
+    const RtPipe rtp = makeRtPipeline(octx, dir + "..\\qploc\\compiled\\bench_rt.optixir");
 
     // window
     const int W = 1280, H = 720, N = W * H;

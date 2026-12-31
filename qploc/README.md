@@ -1,0 +1,124 @@
+# QPLOC
+
+The GPU BVH builder, its benchmark and its tests. It writes the RT core's own memory format, and no data goes back to the CPU.
+
+## Files
+
+```
+qploc_builder.hpp / .cu   GPU build straight into the RT-core format (class QplocBuilder): host side
+kernels/                  the core pipeline: common, setup, binary_tree, collapse (.cuh); fploc, aploc: variants; refit
+bench/bench.cu            QPLOC vs OptiX fast build: build + trace times
+refit/                    refit_test (correctness), refit_anim (animated mesh against OptiX refits)
+prof/treeprof.cpp         decodes both builders' trees: SAH, shape, work per ray
+views/                    camera files for bench --views (final/: the 32 fixed cameras per scene)
+scenes/                   camera flight paths, and the big scenes (not in git)
+compiled/                 compiled trace kernels and OptiX programs that bench and the demos load
+```
+
+## Build and run the benchmark
+
+Windows, CUDA 12.5, OptiX SDK 9.1, RTX 40 series:
+
+```
+set SDK="C:\ProgramData\NVIDIA Corporation\OptiX SDK 9.1.0"
+nvcc -O3 -std=c++17 -arch=sm_89 -I%SDK%\include -I%SDK%\SDK -I%SDK%\SDK\optixPathTracer bench\bench.cu qploc_builder.cu -o bench.exe -lcuda -ladvapi32
+bench.exe scene.bin compiled\ttu_trace.cubin [rays] [--qploc | --fploc | --aploc] [--flat] [--fasttrace] [--views views\powerplant_sweep.txt]
+```
+
+Method: every timed series starts after ~150 ms of GPU spinning (this laptop GPU drops clocks
+when idle); each timed call follows a 256 MB L2 flush and is submitted at once. Builds: median of
+10; traces: median of 20, interleaved, all through the same patched kernel. "differ" counts rays
+whose hit or t differs from OptiX fast build's tree. Ray sets: ortho (parallel grid along the
+longest axis), camera (pinhole, 70 deg FOV), or a `--views` file.
+
+The benchmark traces through the EOSS-patched kernel in `compiled/ttu_trace.cubin`, with no
+OptiX pipeline in the way; OptiX is used there only to build the reference BVHs.
+The bench loads its twin `ttu_trace_status.cubin`, which returns result slot 0x380 instead of u, v:
+non-zero means the RT core stopped early (seen when another program uses the GPU), and those rays
+are traced again before hits are compared. `BENCH_NORETRY=1` turns that off.
+
+## How the builder works
+
+```cpp
+#include "qploc/qploc_builder.hpp"
+ttu::QplocBuilder hb(maxTris);          // allocates all device buffers once
+hb.build(dVerts, n, stream);            // dVerts: device float[9*n]; enqueues kernels only:
+                                        // no host sync, no copies, nothing back to the CPU
+// hb.bvh() = device pointer, root complet at offset 0: pass it to the patched trace kernel
+// as (uint64)hb.bvh() | 0x10000000ull << 32
+```
+
+Core pipeline (all on `stream`, `qploc_builder.cu: build()`):
+1. Setup (`kernels/setup.cuh`): one pass over the vertices writes each triangle's centroid and reduces the
+   centroid bounds; a second pass turns the centroids into 32-bit Morton codes and resets the work arrays.
+2. Sort of (code, ID) pairs: CUB radix sort, or merge sort from 4,865 to 80,000 triangles.
+3. **Binary tree** (`kernels/binary_tree.cuh`; the H-PLOC method, Benthin, Meister et al., HPG 2024): one kernel climbs the
+   implicit LBVH; wave-wide PLOC merges with threshold 16 and radius 8. The binary tree stores merges
+   only: a leaf's box is computed from its vertices when needed.
+4. Collapse + encode (`kernels/collapse.cuh`), one persistent kernel. 16-lane groups take
+   work-slot tickets in order; each opens the largest-area child with more than `kMaxLeaf` (10)
+   triangles until it has 12 children, stores the internal children by triangle count (fewest
+   first), hands them on, then packs the leaves' triangles into blocks, a block at a time: up to
+   16 triangles are checked together (`WindowPacker`), and a leaf that fits one block is never cut. Complets and blocks share one allocator:
+   the output is one compact run.
+
+**Child order.** The RT core walks depth first, and a ray that starts inside several boxes seems to take
+the lowest slot first. With small children first a wrong turn is cheap: Power Plant bounce rays -16%,
+Bistro shadow rays +3.5%, other scenes about level, same tree otherwise.
+
+**Indexed input** (`build(verts, n, stream, idx)`: 3 floats per vertex, 3 indices per triangle) is the
+fastest way to run it and what `bench --qploc` uses (`--flat`: plain triangles): the packer compares
+vertex IDs, not positions. Build 4-5% faster than flat.
+
+**Refit** (`refit(verts, stream, idx)`, `kernels/refit.cuh`): same triangles, moved vertices, same tree.
+Blocks that no longer fit are repacked. About 5% slower than OptiX fast build's refit on the dragon once
+settled; the first moving frame is about 1.5x.
+
+**Names.** QPLOC is our builder. H-PLOC is the published method its binary tree step uses. The default `QplocOptions` (no preset) are
+plain H-PLOC, kept for comparison; `bench` without `--qploc` and the live demos use them.
+
+QPLOC (`QplocOptions::qploc()`): the collapse picks the child to open by area plus its box's overlap
+with the other children (`overlapWeight` 1), not by area alone. Against OptiX fast build (RTX 4050 Laptop, same indexed
+input, no compaction; build times from separate runs, Dec 2026):
+
+| Scene | Triangles | Build | Rays (7 kinds, average) | Tree size |
+|---|---|---|---|---|
+| Dragon | 871 K | -38% | -6.6% | -57% |
+| Hairball | 2.88 M | -49% | -9.4% | -51% |
+| Bistro | 2.84 M | -49% | -6.6% | -55% |
+| San Miguel | 9.98 M | -52% | -7.3% | -59% |
+| Power Plant | 12.76 M | -55% | -8.0% | -62% |
+
+**Memory.** QPLOC's working memory is about 49 bytes per triangle (FPLOC and APLOC: 128). The output buffer comes on top:
+`outputBytesPerTri` (the benchmark uses 54, as OptiX reserves; the default is the worst case, 256). The trees use 20 to 27.
+
+FPLOC (`QplocOptions::fploc()`, `--fploc`): packs the triangle blocks from the Morton order first, then builds the
+tree over blocks. Each block holds up to 4 runs of triangles with their own boxes. Against QPLOC (9 scenes, geomean):
+(24 Dec, before QPLOC's new packer) build -22%, tree +15%, primary / bounce / shadow rays +8 / +5 / +6%. Against OptiX fast build: build -40%, tree -13%,
+primary / bounce / shadow rays -1 / +5 / +4%. For trees rebuilt every frame; flat triangle lists only, and `build()`
+waits once on the GPU for the block count.
+
+APLOC (`QplocOptions::aploc()`, `--aploc`): FPLOC whose merges may join up to 12 clusters (`kernels/aploc.cuh`).
+Slightly slower builds than FPLOC, faster bounce rays mainly on Power Plant.
+
+Passes that measured no worthwhile gain were removed; they are in git history: spatial splits, pre-split, subdivision,
+reinsertion, size bits, extended Morton, SAH leaves, fill slots at `8c7d91d`; absorb, groups, k-ary merges, dynamic radius,
+re-sorting, and the exploration scripts behind the fast build model at `c6555ae`.
+
+**Leaf size** (`kMaxLeaf`, `kernels/common.cuh`; compile time, `-DQPLOC_MAX_LEAF=n`, 1..12): the most triangles in one
+wide-tree leaf. Default 10. With leaves kept whole in a block, rays take 3.5 to 3.7% less time than with cut leaves and a limit of 8
+(limit 8: 3.2%, limit 12: 1.7%, where too many leaves no longer fit one block).
+
+The collapse loads each stream triangle's vertices from L1 as the packing reaches it (prefetched
+when the stream is gathered) and keeps a window of 16 triangles in registers. Holding the stream in registers (162 at leaf 8) or staging it in
+shared memory (40 KB per block) both cut occupancy: 13% and 40% slower builds at leaf 8.
+
+Also swept on Power Plant, San Miguel, Sponza and Dragon, none better than the defaults: binary tree
+threshold 8 / 12 (16 is the most two lists in one warp allow), radius 4 / 16, and opening the
+child with the largest area x triangle count instead of area (worse on Power Plant at every
+leaf limit). The cap of 12: a block always holds >= 2 triangles, so a 12-triangle leaf spans
+<= 7 blocks, the most a child record encodes.
+
+`build` ends with `cudaStreamQuery` so the work is submitted at once: under Windows WDDM the
+driver otherwise holds the launches back until the next synchronizing call.
+`completCount()`, `blockCount()` and `usedBytes()` read sizes back for reporting only.

@@ -7,16 +7,16 @@ Against OptiX fast build on an RTX 4050 Laptop, over 5 scenes: builds 38 to 55% 
 
 | Folder | What it is |
 |---|---|
-| `qploc/` | the QPLOC builder, its benchmark and tests |
-| `demos/`, `scenes/` | live path tracers, a flythrough, and their scenes |
-| `rt_format/` | the RT core's memory format |
-| `cpu_builder/` | the older CPU builder |
-| `optix_fastbuild_model/` | our model of how OptiX fast build works |
-| `rt_core_tests/` | small tests of what the RT core costs |
-| `run_with_optix/`, `run_without_optix/` | running our BVHs on the RT core, both ways |
-| `kernel_patcher/`, `EOSS_Base/` | putting raw RT core instructions into a CUDA kernel |
-| `optix_dump/` | notes on OptiX's own traversal code |
-| `reports/` | PDFs and the scripts behind them |
+| [`qploc/`](qploc) | the QPLOC builder, its benchmark and tests |
+| [`demos/`](demos), [`scenes/`](scenes) | live path tracers, a flythrough, and their scenes |
+| [`rt_format/`](rt_format) | the RT core's memory format |
+| [`cpu_builder/`](cpu_builder) | the older CPU builder |
+| [`optix_fastbuild_model/`](optix_fastbuild_model) | our model of how OptiX fast build works |
+| [`rt_core_tests/`](rt_core_tests) | small tests of what the RT core costs |
+| [`run_with_optix/`](run_with_optix), [`run_without_optix/`](run_without_optix) | running our BVHs on the RT core, both ways |
+| [`kernel_patcher/`](kernel_patcher), [`EOSS_Base/`](EOSS_Base) | putting raw RT core instructions into a CUDA kernel |
+| [`optix_dump/`](optix_dump) | notes on OptiX's own traversal code |
+| [`reports/`](reports) | PDFs and the scripts behind them |
 
 Build and run the benchmark (Windows, CUDA 12.5, OptiX SDK 9.1, RTX 40 series):
 
@@ -24,7 +24,7 @@ Build and run the benchmark (Windows, CUDA 12.5, OptiX SDK 9.1, RTX 40 series):
 set SDK="C:\ProgramData\NVIDIA Corporation\OptiX SDK 9.1.0"
 cd qploc
 nvcc -O3 -std=c++17 -arch=sm_89 -I%SDK%\include -I%SDK%\SDK -I%SDK%\SDK\optixPathTracer bench\bench.cu qploc_builder.cu -o bench.exe -lcuda -ladvapi32
-bench.exe scene.bin ttu_trace.cubin --qploc
+bench.exe scene.bin compiled\ttu_trace.cubin --qploc
 ```
 
-For only QPLOC and its benchmark, also on Linux, use the `slim` branch. Everything else is in [DETAILS.md](DETAILS.md).
+For only QPLOC and its benchmark, also on Linux, use the `slim` branch. Each folder has its own README with the details.

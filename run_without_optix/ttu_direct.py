@@ -289,7 +289,7 @@ def main():
     ap.add_argument("--tmax", type=float, default=1e30)
     ap.add_argument("--root", choices=["complet", "buffer", "handle", "enc7"], default="enc7",
                     help="value written for SRC=root: root complet address (default), buffer start, or buffer+0xc")
-    ap.add_argument("--header", help="prepend the 0x280-byte header of a gas_dump .bin (e.g. ..\\run_with_optix\\grid8.bin)")
+    ap.add_argument("--header", help="prepend the 0x280-byte header of a gas_dump .bin (e.g. ..\\run_with_optix\\dumps\\grid8.bin)")
     ap.add_argument("--show", type=int, default=8, help="print raw results of the first N rays")
     ap.add_argument("--sm", type=int, default=89)
     ap.add_argument("--dry-run", action="store_true", help="generate + compile + patch only")

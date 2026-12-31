@@ -1,7 +1,7 @@
 // OptiX programs for bench --optix: one ray per launch index, read from the same 8-float ray buffer
 // the TTU kernel uses (origin, tmin, direction, tmax); closest hit -> primitive index and t, written
 // to the same hit / distance arrays (miss: 0xffffffff), so bench's timing and checks are unchanged.
-//   nvcc --optix-ir -arch=compute_89 -std=c++17 -I<OptiX>/include bench/bench_rt.cu -o bench_rt.optixir
+//   nvcc --optix-ir -arch=compute_89 -std=c++17 -I<OptiX>/include bench/bench_rt.cu -o compiled/bench_rt.optixir
 #include <optix.h>
 
 struct Params {
