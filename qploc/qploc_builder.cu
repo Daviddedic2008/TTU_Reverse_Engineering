@@ -11,12 +11,10 @@
 
 #include <cub/device/device_merge_sort.cuh>
 #include <cub/device/device_radix_sort.cuh>
-#include <cub/device/device_scan.cuh>
 
 #include "kernels/collapse.cuh"
 #include "kernels/binary_tree.cuh"
 #include "kernels/fploc.cuh"
-#include "kernels/aploc.cuh"
 #include "kernels/refit.cuh"
 #include "kernels/setup.cuh"
 
@@ -33,8 +31,10 @@ inline unsigned grid(uint32_t n) { return (n + kBlock - 1) / kBlock; }
 constexpr uint32_t kMergeMin = 4865, kMergeMax = 80000;
 struct Less { __host__ __device__ bool operator()(uint32_t a, uint32_t b) const { return a < b; } };
 
-using CollapseFn = decltype(&collapseKernel<false>);
-CollapseFn collapseFor(bool indexed) { return indexed ? collapseKernel<true> : collapseKernel<false>; }
+using CollapseFn = decltype(&collapseKernel<false, false>);
+CollapseFn collapseFor(bool indexed, bool ranges) {
+    return ranges ? (indexed ? collapseKernel<true, true> : collapseKernel<false, true>) : (indexed ? collapseKernel<true, false> : collapseKernel<false, false>);
+}
 
 
 }  // namespace
@@ -54,59 +54,35 @@ QplocBuilder::QplocBuilder(uint32_t maxTris, const QplocOptions& options) : opt_
     cub::DeviceRadixSort::SortPairs(nullptr, cubTempBytes_, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
     if (maxTris >= kMergeMin) cub::DeviceMergeSort::StableSortPairs(nullptr, mb, codesB_, clusters_, (int)std::min(maxTris, kMergeMax), Less());
     cubTempBytes_ = std::max(cubTempBytes_, mb);
-    compact_ = !opt_.packFirst;
-    if (compact_) {
-        // Arrays that are never needed at the same time share memory:
-        //   the binary tree (merges only, written from step 3 on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that,
-        //   and one box per output unit in refits;
-        //   the sorted codes, the cluster lists and parents (done after step 3) hold the collapse's info, and refit's two lists.
-        const size_t early = (n * 20 + 255) / 256 * 256;
-        HCK(cudaMalloc(&nodes_, std::max(std::max<size_t>(n, capUnits_) * sizeof(Node), early + cubTempBytes_)));
-        cen_ = static_cast<float*>(nodes_);
-        codesA_ = reinterpret_cast<uint32_t*>(cen_ + 3 * n);
-        ids_ = codesA_ + n;
-        cubTemp_ = static_cast<char*>(nodes_) + early;
-        HCK(cudaMalloc((void**)&codesB_, 3 * n * 4));
-        clusters_ = codesB_ + n;
-        parent_ = clusters_ + n;
-        info_ = codesB_;                // up to 2 n + 1 entries
-        starts_ = info_ + 2 * n + 1;    // refit: at most n - 1 complets
-        HCK(cudaMalloc((void**)&cnt_, n * 4));  // merges only: a leaf's count is 1
-        HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris) * 8ull));
-    } else {
-        HCK(cudaMalloc((void**)&codesA_, n * 4));
-        HCK(cudaMalloc((void**)&codesB_, n * 4));
-        HCK(cudaMalloc((void**)&ids_, n * 4));
-        HCK(cudaMalloc((void**)&cen_, n * 12));
-        HCK(cudaMalloc((void**)&slots_, n * 8));
-        HCK(cudaMalloc((void**)&info_, (2 * n + 1) * 4));
-        HCK(cudaMalloc(&nodes_, 2 * n * sizeof(Node)));
-        HCK(cudaMalloc((void**)&cnt_, 2 * n * 4));
-        HCK(cudaMalloc((void**)&clusters_, n * 4));
-        HCK(cudaMalloc((void**)&parent_, n * 4));
-        HCK(cudaMalloc(&cubTemp_, cubTempBytes_));
-        starts_ = codesA_;
-    }
-    if (opt_.packFirst) {
-        capStage_ = (maxTris < (1u << 20) ? maxTris / 2 : maxTris / 4) + 64;
-        if (capStage_ > 1u << kStageBits) throw std::runtime_error("FPLOC: at most 2^25 triangles");
-        HCK(cudaMalloc(&runs_, (size_t)capStage_ * kMaxRuns * sizeof(Run)));
-        HCK(cudaMalloc((void**)&stage_, (size_t)capStage_ * 128));
-        cub::DeviceScan::ExclusiveSum(nullptr, scanBytes_, ids_, codesA_, (int)((n + kWin - 1) / kWin));
-        HCK(cudaMalloc(&scanTemp_, scanBytes_));
-    }
+    // Arrays that are never needed at the same time share memory:
+    //   the binary tree (merges only, written from step 3 on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that,
+    //   and one box per output unit in refits;
+    //   the sorted codes, the cluster lists and parents (done after step 3) hold the collapse's info, and refit's two lists.
+    // FPLOC: the tree and its counts also hold the leaves (at most n), which have codes and cluster lists of their own; the sorted IDs stay until the collapse.
+    const size_t early = (n * 20 + 255) / 256 * 256, perTri = opt_.packFirst ? 2 : 1;
+    HCK(cudaMalloc(&nodes_, std::max(std::max<size_t>(perTri * n, capUnits_) * sizeof(Node), early + cubTempBytes_)));
+    cen_ = static_cast<float*>(nodes_);
+    codesA_ = reinterpret_cast<uint32_t*>(cen_ + 3 * n);
+    ids_ = codesA_ + n;
+    cubTemp_ = static_cast<char*>(nodes_) + early;
+    HCK(cudaMalloc((void**)&codesB_, (opt_.packFirst ? 5 * n + grid(maxTris) : 3 * n) * 4));
+    parent_ = codesB_ + (opt_.packFirst ? n : 2 * n);
+    clusters_ = codesB_ + (opt_.packFirst ? 4 * n : n);
+    rangeLists_ = codesB_ + 2 * n;   // (these three: FPLOC only)
+    rangeCodes_ = codesB_ + 3 * n;
+    rangeStatus_ = codesB_ + 5 * n;
+    info_ = codesB_;                // up to 2 n + 1 entries
+    starts_ = info_ + 2 * n + 1;    // refit: at most n - 1 complets
+    HCK(cudaMalloc((void**)&cnt_, perTri * n * 4));  // (QPLOC: merges only, a leaf's count is 1)
+    HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris) * 8ull));
     // the collapse kernel is persistent: one wave of blocks
-    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseFor(false), kBlock, 0));
+    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseFor(false, opt_.packFirst), kBlock, 0));
     int perSmIdx = 0;  // the indexed variant: the smaller residency of the two (persistent grid)
-    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSmIdx, collapseFor(true), kBlock, 0));
+    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSmIdx, collapseFor(true, opt_.packFirst), kBlock, 0));
     perSm = std::min(perSm, perSmIdx);
     collapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
     shards_ = getenv("QPLOC_SHARDS") ? atoi(getenv("QPLOC_SHARDS")) : (collapseBlocks_ + kBlocksPerShard - 1) / kBlocksPerShard;  // (the variable: tests only)
     HCK(cudaMalloc((void**)&counters_, shardAt(shards_) * 4));
-    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, blockCollapseKernel, kBlock, 0));
-    blockCollapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
-    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, aplocCollapseKernel, kBlock, 0));
-    aplocCollapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, refitKernel<false>, kBlock, 0));
     refitBlocks_ = sms * (perSm > 0 ? perSm : 1);
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, repackKernel<false>, kBlock, 0));
@@ -114,17 +90,16 @@ QplocBuilder::QplocBuilder(uint32_t maxTris, const QplocOptions& options) : opt_
 }
 
 QplocBuilder::~QplocBuilder() {
-    if (compact_) cen_ = nullptr, codesA_ = ids_ = clusters_ = parent_ = info_ = nullptr, cubTemp_ = nullptr;  // parts of other arrays
-    for (void* p : {out_, (void*)codesA_, (void*)codesB_, (void*)ids_, (void*)cen_, (void*)slots_, (void*)info_, nodes_,
-                    (void*)cnt_, (void*)clusters_, (void*)parent_, (void*)counters_, cubTemp_, (void*)stage_, runs_, scanTemp_})
+    for (void* p : {out_, (void*)codesB_, (void*)slots_, nodes_, (void*)cnt_, (void*)counters_})  // (the other pointers are parts of these)
         if (p) cudaFree(p);
 }
 
 void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const uint32_t* dIdx) {
     if (n < 2 || n > maxTris_) throw std::runtime_error("QPLOC: bad triangle count");
-    // compact: merges only, numbered from n (a leaf's box comes from its vertices, its count is 1)
-    Node* nodes = compact_ ? static_cast<Node*>(nodes_) - n : static_cast<Node*>(nodes_);
-    uint32_t* cnt = compact_ ? cnt_ - n : cnt_;
+    const bool fploc = opt_.packFirst && n > 16;  // else the tree could be a single leaf
+    // merges only, numbered from n (a leaf's box comes from its vertices, its count is 1); FPLOC: the leaves, then the merges
+    Node* nodes = static_cast<Node*>(nodes_) - (fploc ? 0 : n);
+    uint32_t* cnt = cnt_ - (fploc ? 0 : n);
     const bool merge = n >= kMergeMin && n <= kMergeMax;  // this sort works in place: the keys go straight to the output arrays
     uint32_t bits = 12;  // triangle-index width class of the blocks
     while (bits < 28 && ((n - 1) >> bits) != 0) bits += 4;
@@ -132,8 +107,6 @@ void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
     size_t tb = cubTempBytes_;
     built_ = 0;
     prepared_ = false;
-    const bool fploc = opt_.packFirst && n > 16;  // more than one block
-    if (fploc && dIdx) throw std::runtime_error("FPLOC: flat triangle lists only");
 
     // QPLOC_STAGES=1: print per-stage GPU times (setup+keys, sort, binary tree, collapse); syncs, debug only
     static const bool stages = getenv("QPLOC_STAGES") != nullptr;
@@ -143,47 +116,29 @@ void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
     mark(0);
     // 1. setup
     initKernel<<<1, 32 + shards_, 0, st>>>(counters_, n);
-    if (dIdx) boundsKernel<true><<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, compact_ ? nullptr : nodes, cen_, dIdx);
-    else boundsKernel<false><<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, compact_ || fploc ? nullptr : nodes, cen_, nullptr);
+    if (dIdx) boundsKernel<true><<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, cen_, dIdx);
+    else boundsKernel<false><<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, cen_, nullptr);
     keyKernel<<<grid(n), kBlock, 0, st>>>(cen_, n, counters_, merge ? codesB_ : codesA_, merge ? clusters_ : ids_, parent_, slots_);
     mark(1);
     // 2. sort (stable: equal codes keep index order; leaves start as the sorted IDs)
     if (merge) cub::DeviceMergeSort::StableSortPairs(cubTemp_, tb, codesB_, clusters_, (int)n, Less(), st);
     else cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits, st);
     mark(2);
+    const unsigned treeGrid = (n + kTreeBlock - 1) / kTreeBlock;
     if (fploc) {
-        // 3. pack blocks window by window, order them by Morton code, and build the binary tree over the m blocks
-        const uint32_t W = (n + kWin - 1) / kWin;
-        Run* runs = static_cast<Run*>(runs_);
-        packKernel<<<(W + kGroupsPerBlock - 1) / kGroupsPerBlock, kBlock, 0, st>>>(clusters_, codesB_, dVerts, n, cls, nodes + n, ids_, counters_, stage_, capStage_, runs);
-        size_t sb = scanBytes_;
-        cub::DeviceScan::ExclusiveSum(scanTemp_, sb, ids_, codesA_, (int)W, st);
-        placeKernel<<<grid(n), kBlock, 0, st>>>(nodes + n, n, ids_, codesA_, nodes, codesB_, clusters_);
-        uint32_t m = 0;
-        HCK(cudaMemcpyAsync(&m, counters_ + cStage, 4, cudaMemcpyDeviceToHost, st));
-        HCK(cudaStreamSynchronize(st));
-        if (m > capStage_) throw std::runtime_error("FPLOC: too many blocks (" + std::to_string(m) + ", room for " + std::to_string(capStage_) + "); use QPLOC");
-        setNodesKernel<<<1, 1, 0, st>>>(counters_, m);
-        HCK(cudaMemsetAsync(slots_, 0xff, (size_t)maxBlockSlots(m) * 8, st));
+        // 3. leaves from the Morton order, then the binary tree over them (their number stays on the GPU)
+        HCK(cudaMemsetAsync(rangeStatus_, 0, grid(n) * 4ull, st));
+        (dIdx ? rangeKernel<true> : rangeKernel<false>)<<<grid(n), kBlock, 0, st>>>(codesB_, clusters_, nodes, cnt, rangeLists_, rangeCodes_, rangeStatus_, counters_, n, dVerts, dIdx);
         if (stages) { HCK(cudaEventCreate(&evPack)); HCK(cudaEventRecord(evPack, st)); }
-        if (opt_.groupGrowth > 0.0f) {  // APLOC; the child lists go in cnt_ (2 n entries, at most 1.5 m used)
-            aplocKernel<<<(m + kTreeBlock - 1) / kTreeBlock, kTreeBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, m, opt_.groupGrowth);
-            mark(3);
-            aplocCollapseKernel<<<aplocCollapseBlocks_, kBlock, 0, st>>>(nodes, slots_, info_, stage_, counters_, static_cast<uint32_t*>(out_), capUnits_, m, opt_.overlapWeight, runs, cnt_);
-        } else {
-        binaryTreeKernel<kStoredBoxes><<<(m + kTreeBlock - 1) / kTreeBlock, kTreeBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, m, nullptr, nullptr);
-        mark(3);
-        // 4. collapse; the blocks are copied into place
-        blockCollapseKernel<<<blockCollapseBlocks_, kBlock, 0, st>>>(nodes, slots_, info_, stage_, counters_, static_cast<uint32_t*>(out_), capUnits_, m, opt_.overlapWeight, runs);
-        }
+        binaryTreeKernel<kStoredBoxes><<<treeGrid, kTreeBlock, 0, st>>>(rangeCodes_, nodes, cnt, rangeLists_, parent_, counters_, slots_, info_, n, nullptr, nullptr);
     } else {
-    // 3. binary tree
-    (dIdx ? binaryTreeKernel<kIndexedTris> : binaryTreeKernel<kFlatTris>)<<<(n + kTreeBlock - 1) / kTreeBlock, kTreeBlock, 0, st>>>(codesB_, nodes, cnt, clusters_, parent_, counters_, slots_, info_, n, dVerts, dIdx);
+        // 3. binary tree
+        (dIdx ? binaryTreeKernel<kIndexedTris> : binaryTreeKernel<kFlatTris>)<<<treeGrid, kTreeBlock, 0, st>>>(codesB_, nodes, cnt, clusters_, parent_, counters_, slots_, info_, n, dVerts, dIdx);
+    }
     mark(3);
     // 4. collapse + encode
-    collapseFor(dIdx != nullptr)<<<collapseBlocks_, kBlock, 0, st>>>(nodes, cnt, slots_, info_, dVerts, cls, counters_,
-                                                                     static_cast<uint32_t*>(out_), capUnits_, n, opt_.overlapWeight, dIdx, shards_);
-    }
+    collapseFor(dIdx != nullptr, fploc)<<<collapseBlocks_, kBlock, 0, st>>>(nodes, cnt, slots_, info_, dVerts, cls, counters_,
+                                                                            static_cast<uint32_t*>(out_), capUnits_, n, opt_.overlapWeight, dIdx, shards_, clusters_);
     HCK(cudaGetLastError());
     built_ = n;
     mark(4);
@@ -202,7 +157,7 @@ void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
 
 void QplocBuilder::refit(const float* dVerts, cudaStream_t st, const uint32_t* dIdx) {
     if (!built_) throw std::runtime_error("QPLOC: refit before build");
-    // build scratch, free by now: boxes in the binary nodes, start list and repack list in the sort's arrays (compact: the repack list replaces info, which only
+    // build scratch, free by now: boxes in the binary nodes, start list and repack list in the sort's arrays (the repack list replaces info, which only
     // prepareKernel reads)
     Node* box = static_cast<Node*>(nodes_);
     uint32_t* out = static_cast<uint32_t*>(out_);
@@ -221,7 +176,7 @@ uint32_t QplocBuilder::counter(int i) const {
     return c;
 }
 uint32_t QplocBuilder::completCount() const { return counter(cAlloc) - blockCount(); }
-uint32_t QplocBuilder::blockCount() const {  // cBlocks: FPLOC, APLOC and refits
+uint32_t QplocBuilder::blockCount() const {  // cBlocks: refits
     uint32_t c = counter(cBlocks);
     for (int s = 0; s < shards_; ++s) c += counter(shardAt(s) + sBlocks);
     return c;

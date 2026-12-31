@@ -36,13 +36,12 @@ constexpr int kTreeBlock = 32;
 __host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
 constexpr uint32_t kLeafBit = 0x80000000u;
 constexpr uint32_t kBlockUnit = 0xfffffffeu;  // info[] of a triangle block (a complet's: parent | slot << 28, root kInvalid)
-constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
+constexpr int kMaxRange = 16;        // FPLOC: triangles in one leaf
 
 // Counter slots in counters_. cAlloc: 128-byte units handed out (complets
 // and blocks, root complet = unit 0). The busy ones each have a 128-byte line of their own: one line takes 1.7 billion atomics/s on the RTX 4050.
-enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cPrimsDone = 128, cTicket = 160, cBlocks = 192, cOverflow = 224, cStage,
+enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cTicket = 160, cBlocks = 192, cOverflow = 224, cRanges,  // cRanges: FPLOC's leaves
        cStarts, cChunk, cRefitTicket, cRepack, cRepackTicket,  // refit
-       cLists,  // APLOC
        cShards = 256 };
 // QPLOC's busiest counters are split, one 128-byte line per kBlocksPerShard running collapse blocks from cShards on: one on the RTX 4050 (140 blocks), more on bigger cards.
 // sDone: triangles in finished leaves; sBlocks: blocks written. Only the sum over the shards counts. They only grow, so a sum read while others still add is

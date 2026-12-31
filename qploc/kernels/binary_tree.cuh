@@ -12,11 +12,12 @@ __device__ __forceinline__ uint64_t delta(const uint32_t* __restrict__ codes, ui
     return ((uint64_t)(codes[i] ^ codes[i + 1]) << 32) | (i ^ (i + 1));
 }
 
-enum LeafBoxes { kStoredBoxes, kFlatTris, kIndexedTris };  // the leaves' boxes: in nodes[0..n) (FPLOC: blocks), or from the triangles' vertices
+enum LeafBoxes { kStoredBoxes, kFlatTris, kIndexedTris };  // the leaves' boxes: in nodes[0..n) (FPLOC: ranges of triangles, n = counters[cRanges]), or from the triangles' vertices
 template <int kLeaves>
 __global__ void __launch_bounds__(kTreeBlock, 1)  // (at 128 threads, capping registers for 10 / 12 blocks per SM measured 5-13% slower)
 binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
-            uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t n, const float* __restrict__ v, const uint32_t* __restrict__ vix) {
+            uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t nTris, const float* __restrict__ v, const uint32_t* __restrict__ vix) {
+    const uint32_t n = kLeaves == kStoredBoxes ? counters[cRanges] : nTris;
     __shared__ uint32_t sIdx[kTreeBlock / 32][32], sCnt[kTreeBlock / 32][32];
     __shared__ float sBox[kTreeBlock / 32][6][32];
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -60,7 +61,7 @@ binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt,
                 const float4 a = __ldcg(reinterpret_cast<const float4*>(nodes + idx));
                 const float4 b = __ldcg(reinterpret_cast<const float4*>(nodes + idx) + 1);
                 lo[0] = a.x; lo[1] = a.y; lo[2] = a.z; hi[0] = a.w; hi[1] = b.x; hi[2] = b.y;
-                myCnt = idx < n ? 1 : __ldcg(&cnt[idx]);
+                myCnt = __ldcg(&cnt[idx]);
             }
             auto compact = [&](bool keep) -> uint32_t {
                 const uint32_t b = __ballot_sync(kFull, keep);

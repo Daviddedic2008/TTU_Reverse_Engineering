@@ -11,19 +11,17 @@ __global__ void initKernel(uint32_t* counters, uint32_t n) {  // one block of 32
     if (threadIdx.x == 6) counters[cNodes] = n;
     if (threadIdx.x == 7) counters[cAlloc] = 1;  // the root complet
     if (threadIdx.x == 8) counters[cSlots] = 1;  // slot 0: the root
-    if (threadIdx.x == 9) counters[cPrimsDone] = 0;
     if (threadIdx.x == 10) counters[cTicket] = 0;
     if (threadIdx.x == 11) counters[cBlocks] = 0;
-    if (threadIdx.x == 13) counters[cStage] = 0;
     if (threadIdx.x == 12) counters[cOverflow] = 0;
 }
 
-// The only pass over the vertices: centroid bounds, and each triangle's leaf node and centroid
+// The only pass over the vertices: centroid bounds, and each triangle's centroid
 // written for the key pass (it then reads 12 bytes a triangle, not 36).
 // kIdx: indexed input (ix: 3 vertex indices per triangle into v, 3 floats per vertex).
 template <bool kIdx>
 __global__ void __launch_bounds__(kBlock) boundsKernel(const float* __restrict__ v, uint32_t n, uint32_t* counters,
-                                                       Node* nodes, float* cen, const uint32_t* __restrict__ ix) {
+                                                       float* cen, const uint32_t* __restrict__ ix) {
     __shared__ __align__(16) float sh[kIdx ? 1 : 9 * kBlock];
     __shared__ float sb[6][kBlock / 32];
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -43,7 +41,6 @@ __global__ void __launch_bounds__(kBlock) boundsKernel(const float* __restrict__
         float lo[3], hi[3];
         triBox(t, lo, hi);
         for (int a = 0; a < 3; ++a) c[a] = C[a] = 0.5f * (lo[a] + hi[a]);
-        if (nodes) storeNode(nodes, i, lo, hi, i);
         for (int a = 0; a < 3; ++a) cen[3 * (size_t)i + a] = c[a];
     }
     for (int a = 0; a < 3; ++a)

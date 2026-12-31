@@ -6,7 +6,7 @@ The GPU BVH builder, its benchmark and its tests. It writes the RT core's own me
 
 ```
 qploc_builder.hpp / .cu   GPU build straight into the RT-core format (class QplocBuilder): host side
-kernels/                  the core pipeline: common, setup, binary_tree, collapse (.cuh); fploc, aploc: variants; refit
+kernels/                  the core pipeline: common, setup, binary_tree, collapse (.cuh); fploc: variant; refit
 bench/bench.cu            QPLOC vs OptiX fast build: build + trace times
 refit/                    refit_test (correctness), refit_anim (animated mesh against OptiX refits)
 prof/treeprof.cpp         decodes both builders' trees: SAH, shape, work per ray
@@ -22,7 +22,7 @@ Windows, CUDA 12.5, OptiX SDK 9.1, RTX 40 series:
 ```
 set SDK="C:\ProgramData\NVIDIA Corporation\OptiX SDK 9.1.0"
 nvcc -O3 -std=c++17 -arch=sm_89 -I%SDK%\include -I%SDK%\SDK -I%SDK%\SDK\optixPathTracer bench\bench.cu qploc_builder.cu -o bench.exe -lcuda -ladvapi32
-bench.exe scene.bin compiled\ttu_trace.cubin [rays] [--qploc | --fploc | --aploc] [--flat] [--fasttrace] [--views views\powerplant_sweep.txt]
+bench.exe scene.bin compiled\ttu_trace.cubin [rays] [--qploc | --fploc] [--flat] [--fasttrace] [--views views\powerplant_sweep.txt]
 ```
 
 Method: every timed series starts after ~150 ms of GPU spinning (this laptop GPU drops clocks
@@ -89,21 +89,24 @@ input, no compaction; build times from separate runs, Dec 2026):
 | San Miguel | 9.98 M | -52% | -7.3% | -59% |
 | Power Plant | 12.76 M | -55% | -8.0% | -62% |
 
-**Memory.** QPLOC's working memory is about 49 bytes per triangle (FPLOC and APLOC: 128). The output buffer comes on top:
+**Memory.** QPLOC's working memory is about 49 bytes per triangle (FPLOC: 93). The output buffer comes on top:
 `outputBytesPerTri` (the benchmark uses 54, as OptiX reserves; the default is the worst case, 256). The trees use 20 to 27.
 
-FPLOC (`QplocOptions::fploc()`, `--fploc`): packs the triangle blocks from the Morton order first, then builds the
-tree over blocks. Each block holds up to 4 runs of triangles with their own boxes. Against QPLOC (9 scenes, geomean):
-(24 Dec, before QPLOC's new packer) build -22%, tree +15%, primary / bounce / shadow rays +8 / +5 / +6%. Against OptiX fast build: build -40%, tree -13%,
-primary / bounce / shadow rays -1 / +5 / +4%. For trees rebuilt every frame; flat triangle lists only, and `build()`
-waits once on the GPU for the block count.
+FPLOC (`QplocOptions::fploc()`, `--fploc`): cuts the leaves from the Morton order first, then builds the tree over them
+(`kernels/fploc.cuh`). Neighbouring ranges of sorted triangles join while they still fit one triangle block; a range keeps one vertex and the
+bits in which the others differ, so checking a join is a few bit operations. The binary tree then has about 4 times fewer leaves.
+Same input, refit and output size as QPLOC, faster builds, slower rays: for trees rebuilt every frame. RTX 4050 Laptop, 3 scenes, 4 rounds:
 
-APLOC (`QplocOptions::aploc()`, `--aploc`): FPLOC whose merges may join up to 12 clusters (`kernels/aploc.cuh`).
-Slightly slower builds than FPLOC, faster bounce rays mainly on Power Plant.
+| Scene | Build vs QPLOC | Rays vs QPLOC | Build vs fast build | Rays vs fast build |
+|---|---|---|---|---|
+| Dragon | -21% | +1.5% | -53% | -5.3% |
+| Bistro | -18% | +13.3% | -60% | +5.5% |
+| Power Plant | -20% | +6.1% | -65% | -2.3% |
 
 Passes that measured no worthwhile gain were removed; they are in git history: spatial splits, pre-split, subdivision,
 reinsertion, size bits, extended Morton, SAH leaves, fill slots at `8c7d91d`; absorb, groups, k-ary merges, dynamic radius,
-re-sorting, and the exploration scripts behind the fast build model at `c6555ae`.
+re-sorting, and the exploration scripts behind the fast build model at `c6555ae`; the first FPLOC (blocks packed greedily) and
+APLOC (merges of up to 12 clusters) at `fbbdea5`.
 
 **Leaf size** (`kMaxLeaf`, `kernels/common.cuh`; compile time, `-DQPLOC_MAX_LEAF=n`, 1..12): the most triangles in one
 wide-tree leaf. Default 10. With leaves kept whole in a block, rays take 3.5 to 3.7% less time than with cut leaves and a limit of 8

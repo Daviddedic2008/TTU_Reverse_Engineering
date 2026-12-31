@@ -32,21 +32,12 @@ struct QplocOptions {
         o.overlapWeight = 1.0f;
         return o;
     }
-    // FPLOC (fast PLOC): triangle blocks are packed from the Morton order first (kernels/fploc.cuh) and the tree is built
-    // over blocks. Faster builds than QPLOC, mostly slower traces. Flat triangle lists only, up to 2^25 triangles; build()
-    // waits once for the block count, and throws if the blocks average under 4 triangles (under 2 below 1M triangles).
+    // FPLOC (fast PLOC): the leaves are cut from the Morton order first (kernels/fploc.cuh), each as big as one triangle block allows,
+    // and the tree is built over them. Faster builds than QPLOC, slower rays.
     bool packFirst = false;
     static QplocOptions fploc() {
         QplocOptions o = qploc();
         o.packFirst = true;
-        return o;
-    }
-    // APLOC: FPLOC whose tree merges up to 12 clusters at once (kernels/aploc.cuh): one joins a group if the group's box grows by
-    // at most groupGrowth x its own half-area. 0 = pairs only.
-    float groupGrowth = 0.0f;
-    static QplocOptions aploc() {
-        QplocOptions o = fploc();
-        o.groupGrowth = 0.25f;
         return o;
     }
 };
@@ -91,9 +82,8 @@ private:
     float* cen_ = nullptr;          // centroids (setup)
     uint64_t* slots_ = nullptr;     // collapse work slots
     uint32_t* info_ = nullptr;      // per complet: parent | slot in parent << 28
-    void* nodes_ = nullptr;         // binary nodes: merges only if compact_, else 2n
+    void* nodes_ = nullptr;         // binary nodes: merges only; FPLOC: leaves, then merges
     uint32_t* starts_ = nullptr;    // refit: complets without internal children
-    bool compact_ = false;          // QPLOC and plain H-PLOC: arrays share memory (qploc_builder.cu)
     uint32_t *cnt_ = nullptr, *clusters_ = nullptr, *parent_ = nullptr;
     uint32_t* counters_ = nullptr;
     void* cubTemp_ = nullptr;
@@ -102,12 +92,7 @@ private:
     int shards_ = 1;         // split counters: their number grows with the card (kernels/common.cuh)
     uint32_t built_ = 0;     // triangles in the current tree
     bool prepared_ = false;  // refit lists made for this tree
-    // FPLOC: packed blocks waiting for their place in the tree, and their runs' boxes
-    uint32_t* stage_ = nullptr;
-    uint32_t capStage_ = 0;
-    void *runs_ = nullptr, *scanTemp_ = nullptr;
-    size_t scanBytes_ = 0;
-    int blockCollapseBlocks_ = 0, aplocCollapseBlocks_ = 0;
+    uint32_t *rangeLists_ = nullptr, *rangeCodes_ = nullptr, *rangeStatus_ = nullptr;  // FPLOC: the leaves' cluster lists and Morton codes, and their numbering
 };
 
 }  // namespace ttu

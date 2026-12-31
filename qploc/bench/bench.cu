@@ -445,12 +445,12 @@ int main(int argc, char** argv) {
         else if (s == "--fasttrace") fastTrace = true;
         else if (s == "--indexed") hpIndexed = true;
         else if (s == "--flat") hpIndexed = false;
-        else if (s == "--qploc") {  // an explicit --overlap before it wins
+        else if (s == "--qploc" || s == "--fploc") {  // an explicit --overlap before it wins
             if (opt.overlapWeight == 0.0f) opt.overlapWeight = ttu::QplocOptions::qploc().overlapWeight;
-            qplocMode = hpIndexed = true;  // vertex ids by default, like fast build (--flat after it: plain triangles)
+            fplocMode = opt.packFirst = s == "--fploc";
+            qplocMode = !fplocMode;
+            hpIndexed = true;  // vertex ids by default, like fast build (--flat after it: plain triangles)
         }
-        else if (s == "--fploc") { opt = ttu::QplocOptions::fploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
-        else if (s == "--aploc") { opt = ttu::QplocOptions::aploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
         else if (s == "--order" && a + 1 < argc) order = argv[++a];
         else if (s == "--flyhot" && a + 1 < argc) flyLaps = atoi(argv[++a]);
         else if (s == "--bounces" && a + 1 < argc) bounces = atoi(argv[++a]);
@@ -559,10 +559,10 @@ int main(int argc, char** argv) {
     };
 
     // ---- our builder: built and traced without leaving the GPU
-    // qploc = the qploc() preset exactly; hploc = plain H-PLOC, the default options (no --qploc / --fploc / --aploc); changed options show up as +option
-    std::string name = fplocMode ? (opt.groupGrowth > 0.0f ? "aploc" : "fploc") : qplocMode ? "qploc" : "hploc";
+    // qploc = the qploc() preset exactly; hploc = plain H-PLOC, the default options (no --qploc / --fploc); changed options show up as +option
+    std::string name = fplocMode ? "fploc" : qplocMode ? "qploc" : "hploc";
     const ttu::QplocOptions q = ttu::QplocOptions::qploc();
-    if (hpIndexed != qplocMode) name += hpIndexed ? "+idx" : "+flat";
+    if (hpIndexed != (qplocMode || fplocMode)) name += hpIndexed ? "+idx" : "+flat";
     if (opt.overlapWeight > 0.0f && !((qplocMode || fplocMode) && opt.overlapWeight == q.overlapWeight)) { char b[32]; snprintf(b, sizeof b, "+ov%g", opt.overlapWeight); name += b; }
     // The builder holds its working buffers and a worst-case output reservation (1.2 GB at 12.8M
     // triangles); after timing, its tree is copied out (all offsets are relative) and it is freed.
