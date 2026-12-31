@@ -9,8 +9,8 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
-#include "../../bvh/blas.hpp"
-#include "../../bvh/encode_check.hpp"
+#include "../../rt_format/blas.hpp"
+#include "../../cpu_builder/encode_check.hpp"
 using namespace ttu; using namespace ttu::layout; typedef int64_t i64; typedef uint32_t u32;
 static std::vector<uint8_t> rd(const char* p) { FILE* f = fopen(p, "rb"); if (!f) { printf("cannot open %s\n", p); exit(1); } _fseeki64(f, 0, SEEK_END); std::vector<uint8_t> v(_ftelli64(f)); rewind(f); fread(v.data(), 1, v.size(), f); fclose(f); return v; }
 struct Box { float l[3] = {FLT_MAX, FLT_MAX, FLT_MAX}, h[3] = {-FLT_MAX, -FLT_MAX, -FLT_MAX}; void add(const Box& b) { for (int k = 0; k < 3; ++k) { l[k] = std::min(l[k], b.l[k]); h[k] = std::max(h[k], b.h[k]); } } double area() const { const double x = h[0] - l[0], y = h[1] - l[1], z = h[2] - l[2]; return x < 0 || y < 0 || z < 0 ? 0 : x * y + y * z + z * x; } };

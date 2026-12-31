@@ -4,7 +4,7 @@ Everything that does not fit in the [README](README.md).
 
 Builds BVHs, encodes them in the RT core's own memory format, and traverses them on the RT core.
 The main builder is **QPLOC** (GPU, `qploc/`), compared against NVIDIA's own (OptiX fast build / fast trace);
-**PLOC-CPU** (`bvh/ploc_build.cpp`) is the older CPU one. The `slim` branch holds only QPLOC and its benchmark, and also runs on Linux. Target: RTX 4050 Laptop (SM89), driver 616.56, CUDA 12.5, OptiX SDK 9.1.
+**PLOC-CPU** (`cpu_builder/ploc_build.cpp`) is the older CPU one. The `slim` branch holds only QPLOC and its benchmark, and also runs on Linux. Target: RTX 4050 Laptop (SM89), driver 616.56, CUDA 12.5, OptiX SDK 9.1.
 
 ## Status
 
@@ -15,11 +15,11 @@ The main builder is **QPLOC** (GPU, `qploc/`), compared against NVIDIA's own (Op
 | Encoder (BVH -> complets + leaf blocks) | done, validated by a CPU walk of the encoded bytes |
 | **Run our BVH on the RT core** | **done: identical hits to the driver's BVH, 8 scenes, up to 131k triangles** |
 | TLAS boilerplate (`constructTLAS`) | written, not yet run on hardware |
-| Hardware execution path | through OptiX (`ttu_run/rt_trace`), see "Running on the RT core" |
+| Hardware execution path | through OptiX (`run_with_optix/rt_trace`), see "Running on the RT core" |
 
 ## How it was done
 
-1. **Dump driver BVHs.** `ttu_run/gas_dump.exe` builds an OptiX GAS for a test scene (one
+1. **Dump driver BVHs.** `run_with_optix/gas_dump.exe` builds an OptiX GAS for a test scene (one
    triangle, grids, ...) and saves its bytes and device address.
 2. **Decode the format** from those dumps, checking every rule against all of them:
    - *Complet* (128 B internal node): type 0x60, per-axis exponents + float origin (the child
@@ -34,15 +34,15 @@ The main builder is **QPLOC** (GPU, `qploc/`), compared against NVIDIA's own (Op
    - *Primitive word* (+0x78): `idClass << 29 | primId`. idClass is chosen once for the whole BLAS
      from its largest ID (4 = 12 bits, 3 = 16, 2 = 20, 1 = 24, 0 = 28). Found only when a
      4096+ triangle scene failed on the hardware: smaller dumps all use class 4.
-   All structs and constants are in `bvh/blas.hpp`.
-3. **Build**. PLOC-CPU (`bvh/ploc_build.cpp`): Morton sort, PLOC clustering (radius 8), merge
+   All structs and constants are in `rt_format/blas.hpp`.
+3. **Build**. PLOC-CPU (`cpu_builder/ploc_build.cpp`): Morton sort, PLOC clustering (radius 8), merge
    tree reordered depth-first, SAH-optimal collapse to 12-wide (Ylitie et al. 2017), optional
-   triangle pre-split (`bvh/presplit.cpp`). Output: a simple format-independent tree (`Bvh`).
+   triangle pre-split (`cpu_builder/presplit.cpp`). Output: a simple format-independent tree (`Bvh`).
    The QPLOC builder (`qploc/`) does build, collapse and encode on the GPU, see below.
-4. **Encode** (`bvh/encode.cpp`): complets breadth-first (internal children contiguous), one
+4. **Encode** (`cpu_builder/encode.cpp`): complets breadth-first (internal children contiguous), one
    triangle stream (complets in order, leaf children in slot order), packed greedily into
    leaf blocks, then all offsets and end markers.
-5. **Run on the RT core** (`ttu_run/rt_trace.exe`): OptiX's own traversal code does the TTU
+5. **Run on the RT core** (`run_with_optix/rt_trace.exe`): OptiX's own traversal code does the TTU
    calls. A driver GAS is built only to borrow its 0x280-byte header; our complets and blocks go
    behind it in a new buffer (patched: size, leaf section offset, complet count, own address),
    a traversable handle (`buffer + 0xc`) points at it, and `optixTrace` runs on 65,536 rays.
@@ -51,20 +51,19 @@ The main builder is **QPLOC** (GPU, `qploc/`), compared against NVIDIA's own (Op
 ## Layout
 
 ```
-qploc/
+qploc/                      the QPLOC builder and what measures it
   qploc_builder.hpp / .cu   GPU build straight into the RT-core format (class QplocBuilder): host side
   kernels/                  the core pipeline: common, setup, binary_tree, collapse (.cuh); fploc, aploc: variants; refit
   bench/bench.cu            QPLOC vs OptiX fast build: build + trace times
-  views/                    camera files for bench --views (final/: the 32 fixed cameras per scene)
   refit/                    refit_test (correctness), refit_anim (animated mesh against OptiX refits)
-  fastbuild_model/          our model of OptiX fast build's algorithm; verify.cu compares it with the real trees
-  kbits/                    TTU microbenchmarks: what a triangle block costs to decode
   prof/treeprof.cpp         decodes both builders' trees: SAH, shape, work per ray
-  demo/                     live path tracers, flythrough, scene generators
+  views/                    camera files for bench --views (final/: the 32 fixed cameras per scene)
+  scenes/                   camera flight paths, and the big scenes (not in git)
   ttu_trace.cubin           EOSS-patched trace kernel (ttu_bvh_trace) used by bench
-bvh/
+rt_format/                  the RT core's memory format
   blas.hpp / blas.cpp       format structs + constants; buildTriangleBlock (one leaf block)
   geometry.hpp              vec3, Triangle, Aabb
+cpu_builder/                PLOC-CPU, the older CPU builder, and its encoder
   bvh.hpp                   simple BVH format, BuildOptions, buildPLOC
   ploc_build.cpp            PLOC-CPU
   morton.*                  Morton codes + sort
@@ -74,15 +73,20 @@ bvh/
   encode.*                  encodeBVH: Bvh -> complets + leaf blocks
   tlas.*                    constructTLAS: constant one-instance TLAS in front of a BLAS
   device_blas.*             build + encode + upload in one call
-  dump_blas.cpp             write a PLOC-CPU BLAS to a file (for ttu_run/bvh_sah.py)
+  dump_blas.cpp             write a PLOC-CPU BLAS to a file (for run_with_optix/bvh_sah.py)
   bvh_check.*, encode_check.*, test_bvh.cpp, test_encode.cpp, test_device_blas.cpp   CPU checks
-ttu_run/
+optix_fastbuild_model/      our model of OptiX fast build's algorithm; verify.cu compares it with the real trees
+demos/                      live path tracers, flythrough, scene generators
+scenes/                     small files of the demo scenes (the meshes are generated)
+rt_core_tests/              microbenchmarks: what a triangle block costs to decode
+run_with_optix/             run our BVH on the RT core through OptiX
   gas_dump.cpp              dump a driver GAS (and IAS with "ias")
   gas_decode.py             print a dump's complets and leaf blocks
   bvh_sah.py                SAH cost of two encoded BVHs
-  rt_device.cu, rt_trace.cpp   run our BVH on the RT core through OptiX
-ttu_direct/                 raw-TTU harness experiments
-Binary_Injector/            puts TTU instructions into a compiled CUDA kernel (uses EOSS_Base)
+  rt_device.cu, rt_trace.cpp   the run itself
+run_without_optix/          the same with raw RT core instructions (ttu_direct.py)
+kernel_patcher/             puts RT core instructions into a compiled CUDA kernel (uses EOSS_Base)
+EOSS_Base/                  EOSS, the instruction encoder (vendored)
 optix_dump/                 extracts OptiX's own traversal code; FINDINGS.md
 reports/                    PDFs and the scripts that make them
 ```
@@ -98,13 +102,13 @@ cd qploc
 nvcc -O3 -std=c++17 -arch=sm_89 -I%OPTIX% -I%SDK%\SDK -I%SDK%\SDK\optixPathTracer bench\bench.cu qploc_builder.cu -o bench.exe -lcuda -ladvapi32
 bench.exe scene.bin ttu_trace.cubin [rays] [--qploc | --fploc | --aploc] [--flat] [--fasttrace] [--views views\powerplant_sweep.txt]
 
-cd ..\bvh
+cd ..\cpu_builder
 nvcc -O2 -std=c++17 test_bvh.cpp %BVH% bvh_check.cpp -o test_bvh.exe
-nvcc -O2 -std=c++17 test_encode.cpp encode.cpp encode_check.cpp blas.cpp %BVH% bvh_check.cpp -o test_encode.exe
+nvcc -O2 -std=c++17 test_encode.cpp encode.cpp encode_check.cpp ..\rt_format\blas.cpp %BVH% bvh_check.cpp -o test_encode.exe
 
-cd ..\ttu_run
+cd ..\run_with_optix
 nvcc --optix-ir -arch=compute_89 -std=c++17 -I%OPTIX% rt_device.cu -o rt_device.optixir
-nvcc -O2 -std=c++17 -I%OPTIX% rt_trace.cpp ..\bvh\encode.cpp ..\bvh\encode_check.cpp ..\bvh\blas.cpp ..\bvh\ploc_build.cpp ..\bvh\morton.cpp ..\bvh\presplit.cpp ..\bvh\collapse.cpp ..\bvh\bvh_check.cpp ..\bvh\tlas.cpp -o rt_trace.exe -lcuda -ladvapi32
+nvcc -O2 -std=c++17 -I%OPTIX% rt_trace.cpp ..\cpu_builder\encode.cpp ..\cpu_builder\encode_check.cpp ..\rt_format\blas.cpp ..\cpu_builder\ploc_build.cpp ..\cpu_builder\morton.cpp ..\cpu_builder\presplit.cpp ..\cpu_builder\collapse.cpp ..\cpu_builder\bvh_check.cpp ..\cpu_builder\tlas.cpp -o rt_trace.exe -lcuda -ladvapi32
 ```
 
 ## QPLOC builder: GPU build, no data movement
@@ -215,12 +219,12 @@ Blocks with 16 triangles (the driver never uses more than 12) are accepted by th
 
 ## Live path-tracing demos (H-PLOC rebuilt every frame, traced on the RT core)
 
-`qploc/cornell_live.exe`, `dragon_live.exe`, `hairball_live.exe`: the OptiX SDK path tracer, with the
+`demos/`: `cornell_live.exe`, `dragon_live.exe`, `hairball_live.exe` (not in git, build them as below): the OptiX SDK path tracer, with the
 scene's BVH rebuilt by H-PLOC every frame. Two tracers over the **same H-PLOC tree** (T toggles):
 
-- **TTU patched** (default): the path tracer as a plain CUDA kernel (`qploc/demo/pt_ttu.cu`) whose single
-  trace site is replaced by raw TTU instructions (`Binary_Injector/patch_ttu_inline.py` ->
-  `qploc/pt_ttu.patched.cubin`). This path uses no OptiX at all: the RT core does not read the GAS header
+- **TTU patched** (default): the path tracer as a plain CUDA kernel (`demos/pt_ttu.cu`) whose single
+  trace site is replaced by raw TTU instructions (`kernel_patcher/patch_ttu_inline.py` ->
+  `demos/pt_ttu.patched.cubin`). This path uses no OptiX at all: the RT core does not read the GAS header
   (tested by zeroing it), so it gets only the root pointer and our tree.
 - **OptiX**: `optixTrace` on the same tree (behind a copied GAS header). OptiX is only initialised
   when this mode is used.
@@ -240,20 +244,20 @@ Repository into `scenes/downloads/`):
 
 ```
 set CPP="C:\ProgramData\NVIDIA Corporation\OptiX SDK 9.1.0\SDK\optixPathTracer\optixPathTracer.cpp"
-cd qploc
-python demo\mkcornell_simple.py   %CPP% ..\scenes\cornell_simple.bin            (cornell_live)
-python demo\mkcornell_dragon.py   %CPP% ..\scenes\cornell_glassdragon.bin       (dragon_live)
-python demo\mkcornell_hairball.py %CPP% ..\scenes\cornell_hairball.bin          (hairball_live)
-python demo\mkcornell_dragons.py  %CPP% ..\scenes\cornell_dragons.bin           (bench --pathtrace)
+cd demos
+python mkcornell_simple.py   %CPP% ..\scenes\cornell_simple.bin            (cornell_live)
+python mkcornell_dragon.py   %CPP% ..\scenes\cornell_glassdragon.bin       (dragon_live)
+python mkcornell_hairball.py %CPP% ..\scenes\cornell_hairball.bin          (hairball_live)
+python mkcornell_dragons.py  %CPP% ..\scenes\cornell_dragons.bin           (bench --pathtrace)
 ```
 
-Build (from `qploc`, `SDK` = the OptiX SDK folder):
+Build (from `demos`, `SDK` = the OptiX SDK folder):
 
 ```
-nvcc -cubin -O3 -arch=sm_89 -std=c++17 demo\pt_ttu.cu -o pt_ttu.cubin
-python ..\Binary_Injector\patch_ttu_inline.py pt_ttu.cubin pt_ttu.patched.cubin
-nvcc --optix-ir -arch=compute_89 -DCUBE_LIGHT -DTOP_LIGHT -std=c++17 -use_fast_math -I%SDK%\include -I%SDK%\SDK bench\pt_cornell.cu -o pt_cube.optixir
-nvcc -O3 -std=c++17 -arch=sm_89 -I%SDK%\include -I%SDK%\SDK -I%SDK%\SDK\support -I%SDK%\SDK\optixPathTracer demo\cornell_live.cu qploc_builder.cu -o cornell_live.exe -lcuda -luser32 -lgdi32
+nvcc -cubin -O3 -arch=sm_89 -std=c++17 pt_ttu.cu -o pt_ttu.cubin
+python ..\kernel_patcher\patch_ttu_inline.py pt_ttu.cubin pt_ttu.patched.cubin
+nvcc --optix-ir -arch=compute_89 -DCUBE_LIGHT -DTOP_LIGHT -std=c++17 -use_fast_math -I%SDK%\include -I%SDK%\SDK ..\qploc\bench\pt_cornell.cu -o pt_cube.optixir
+nvcc -O3 -std=c++17 -arch=sm_89 -I%SDK%\include -I%SDK%\SDK -I%SDK%\SDK\support -I%SDK%\SDK\optixPathTracer cornell_live.cu ..\qploc\qploc_builder.cu -o cornell_live.exe -lcuda -luser32 -lgdi32
   (add -DDEFAULT_SCENE=\"cornell_glassdragon.bin\" or \"cornell_hairball.bin\" for dragon_live / hairball_live)
 ```
 
@@ -273,7 +277,7 @@ creation and `FINDINGS.md`: how OptiX builds the TTU control words from the ray 
 
 ## Running on the RT core
 
-The project runs custom BVHs on the hardware through OptiX: `ttu_run/rt_trace` hands our encoded
+The project runs custom BVHs on the hardware through OptiX: `run_with_optix/rt_trace` hands our encoded
 BLAS to `optixTrace` through a traversable handle, and OptiX's own traversal code issues the TTU
 instructions. This is the supported path. The OptiX code stays as-is, and the BVH builder,
 encoder and format structs do not depend on it.

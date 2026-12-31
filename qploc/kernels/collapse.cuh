@@ -14,7 +14,7 @@ namespace ttu::qploc {
 // in slot order, <= kMaxStream) is a list of triangle IDs in shared memory, each triangle's
 // vertices loaded from L1 as the packing reaches it, one triangle
 // per lane. Packing is greedy, but never cuts a leaf that fits one block, with the fit rule of buildTriangleBlock
-// (bvh/blas.cpp); each closed block is assembled in shared memory, then one atomic claims the
+// (rt_format/blas.cpp); each closed block is assembled in shared memory, then one atomic claims the
 // complet's run of blocks and the group copies them out with coalesced stores.
 constexpr int kGroup = 16;
 constexpr int kGroupsPerBlock = kBlock / kGroup;

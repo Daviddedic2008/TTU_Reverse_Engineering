@@ -24,7 +24,7 @@ qploc/scenes/*.raw
 *.obj
 *.npy
 
-# generated scenes (regenerate with qploc/demo/mkcornell_simple.py) and report images
+# generated scenes (regenerate with demos/mkcornell_simple.py) and report images
 scenes/*.bin
 scenes/*.mat
 reports/pathtrace_img/

@@ -4,7 +4,7 @@
 #include <cfloat>
 #include <cstdint>
 
-#include "../../bvh/blas.hpp"
+#include "../../rt_format/blas.hpp"
 
 namespace ttu::qploc {
 

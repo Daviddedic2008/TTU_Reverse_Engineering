@@ -268,7 +268,7 @@ __global__ void compareKernel(const uint32_t* h, const float* t, const uint32_t*
     if (a != b || (a && fabsf(rt[i] - t[i]) > 1e-4f * fmaxf(1.0f, fabsf(rt[i])))) atomicAdd(c + 1, 1);
 }
 
-// Unfinished-traversal retry (as demo/flyby.cu). The RT core can stop a query early: result slot 0x380 is
+// Unfinished-traversal retry (as demos/flyby.cu). The RT core can stop a query early: result slot 0x380 is
 // then non-zero and slot 0x300 holds only a partial result. Such rays are traced again from the root.
 // c: [0] unfinished rays, [1] unfinished with a triangle index out of range, [2] finished with one.
 __global__ void gatherUnfinished(const uint32_t* hit, const uint32_t* s0, const uint32_t* s1, int n, uint32_t nTri, const float* rays, int* c, int* idx, float* out) {
@@ -408,7 +408,7 @@ static RtPipe makeRtPipeline(OptixDeviceContext ctx, const std::string& irPath) 
     return p;
 }
 
-// BENCH_DUMP=prefix: also write each built tree to <prefix>_<tree>.bin (ttu_run/bvh_sah.py reads them).
+// BENCH_DUMP=prefix: also write each built tree to <prefix>_<tree>.bin (run_with_optix/bvh_sah.py reads them).
 static void dumpTree(const char* tree, CUdeviceptr p, size_t bytes) {
     const char* pre = getenv("BENCH_DUMP");
     if (!pre) return;
@@ -696,7 +696,7 @@ int main(int argc, char** argv) {
     for (auto& t : trees) printf("  %-18s %10.3f ms   %s\n", t.name.c_str(), t.buildMs, t.note.c_str());
 
     // --optix: OptiX trees use their compacted handles. PLOC's tree goes behind a copy of fast build's
-    // 0x280-byte GAS header (as ttu_run/rt_trace does), with size, leaf-section offset, complet count and
+    // 0x280-byte GAS header (as run_with_optix/rt_trace does), with size, leaf-section offset, complet count and
     // own address patched; its handle has the same form as the driver's (buffer + the same low bits).
     RtPipe rtp;
     if (useOptix) {

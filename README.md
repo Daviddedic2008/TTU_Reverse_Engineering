@@ -7,10 +7,14 @@ Against OptiX fast build on an RTX 4050 Laptop, over 5 scenes: builds 38 to 55% 
 
 | Folder | What it is |
 |---|---|
-| `qploc/` | the QPLOC builder, its benchmark and live demos |
-| `bvh/` | format structs and the older CPU builder |
-| `ttu_run/`, `ttu_direct/` | running our BVHs on the RT core, with and without OptiX |
-| `Binary_Injector/`, `EOSS_Base/` | putting raw RT core instructions into a CUDA kernel |
+| `qploc/` | the QPLOC builder, its benchmark and tests |
+| `demos/`, `scenes/` | live path tracers, a flythrough, and their scenes |
+| `rt_format/` | the RT core's memory format |
+| `cpu_builder/` | the older CPU builder |
+| `optix_fastbuild_model/` | our model of how OptiX fast build works |
+| `rt_core_tests/` | small tests of what the RT core costs |
+| `run_with_optix/`, `run_without_optix/` | running our BVHs on the RT core, both ways |
+| `kernel_patcher/`, `EOSS_Base/` | putting raw RT core instructions into a CUDA kernel |
 | `optix_dump/` | notes on OptiX's own traversal code |
 | `reports/` | PDFs and the scripts behind them |
 

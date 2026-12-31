@@ -1,6 +1,6 @@
 # OptiX TTU control words (SM89, OptiX 9.1, driver traversal `traversal_mttu`)
 
-How it was dumped: `optix_elfscan.exe ..\qploc\pt_cube.optixir dump` builds the SDK path-tracer pipeline
+How it was dumped: `optix_elfscan.exe ..\demos\pt_cube.optixir dump` builds the SDK path-tracer pipeline
 with the disk cache off, then scans process memory for CUDA ELF images. `dump/pipe_02_42624.cubin`
 holds `.text.traversal_mttu`, the traversal that `optixTrace` calls. The TTU instructions have no
 mnemonic in nvdisasm; they are found by the opcode in the low 12 bits: 3d0 open, 9d4 macrofuse,
