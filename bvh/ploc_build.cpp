@@ -2,7 +2,7 @@
 // Clusters stay in Morton order; each pass every cluster finds its nearest neighbour (smallest
 // merged box) within kRadius clusters on either side, and mutual pairs merge. The merge tree is
 // then reordered depth-first (every node a contiguous triangle range) and collapsed to 12-wide
-// with the SAH-optimal collapse (collapse.hpp). The GPU version is ploc/ploc_acc.cu (H-PLOC).
+// with the SAH-optimal collapse (collapse.hpp). The GPU version is qploc/qploc_builder.cu (QPLOC).
 #include <algorithm>
 #include <cfloat>
 #include <cmath>

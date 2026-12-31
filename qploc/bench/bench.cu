@@ -1,4 +1,4 @@
-// H-PLOC builder vs OptiX fast build: build time, then RT-core trace time of both trees.
+// QPLOC builder vs OptiX fast build: build time, then RT-core trace time of both trees.
 //
 //   bench <scene.bin | scene.raw> <patched.cubin> [rays=1048576] [--qploc | --fploc] [--indexed] [--overlap w] [--fasttrace] [--order BTP] [--views file [--flyhot laps [--optix]]] [--bounces B] [--suite seed]
 //         [--cam ex ey ez tx ty tz ux uy uz fov | --views file [--depth dir]]
@@ -14,7 +14,7 @@
 // Builds: median of 10 after a warm-up; traces: median of 20, interleaved. "differ" counts rays
 // whose hit or t differs from OptiX's tree.
 //
-//   nvcc -O3 -std=c++17 -arch=sm_89 -I"<OptiX SDK>/include" bench/bench.cu hploc_builder.cu -o bench.exe -lcuda -ladvapi32
+//   nvcc -O3 -std=c++17 -arch=sm_89 -I"<OptiX SDK>/include" bench/bench.cu qploc_builder.cu -o bench.exe -lcuda -ladvapi32
 //   Linux: remote/build.sh
 #define NOMINMAX
 
@@ -37,7 +37,7 @@
 #include <vector>
 #include <unordered_map>
 
-#include "../hploc_builder.hpp"
+#include "../qploc_builder.hpp"
 #include "../optix_vertex16.cuh"
 #include <sutil/vec_math.h>
 #include <optixPathTracer.h>  // OptiX SDK sample (Params, HitGroupData, payload semantics); -I<SDK>/SDK/optixPathTracer
@@ -423,7 +423,7 @@ int main(int argc, char** argv) {
     if (argc < 3) { fprintf(stderr, "usage: see bench.cu\n"); return 1; }
     const std::string sceneName = argv[1];
     int nrays = 1 << 20;
-    ttu::HplocOptions opt;
+    ttu::QplocOptions opt;
     opt.outputBytesPerTri = 54.0f;  // as OptiX fast build reserves
     std::vector<View> views;
     std::string depthDir;
@@ -432,9 +432,9 @@ int main(int argc, char** argv) {
     std::string order = "BTP";
     int flyLaps = 0;
     int ptFrames = 0, ptSpp = 0;  // --pathtrace frames spp: the OptiX SDK's optixPathTracer on each BVH (pt_sdk.optixir)
-    bool hpIndexed = false;  // --indexed: H-PLOC reads the same deduplicated vertices + index buffer as fast build
-    bool fplocMode = false;  // --fploc: the fast-build preset (HplocOptions::fploc)
-    bool qplocMode = false;  // --qploc: the quality preset (HplocOptions::qploc)
+    bool hpIndexed = false;  // --indexed: our builder reads the same deduplicated vertices + index buffer as fast build
+    bool fplocMode = false;  // --fploc: the fast-build preset (QplocOptions::fploc)
+    bool qplocMode = false;  // --qploc: the quality preset (QplocOptions::qploc)
     bool useOptix = false;  // --optix (with --flyhot): trace via optixTrace (bench_rt.optixir next to the cubin)
     int suite = -1;  // --suite SEED: per view about 1M rays of each kind (camera, ambient occlusion, shadow, bounce 1-3), new rays for every seed
     int fan = 0;  // --fan F: per view, F bounce rays from every camera hit, all trees, in both launch orders
@@ -446,11 +446,11 @@ int main(int argc, char** argv) {
         else if (s == "--indexed") hpIndexed = true;
         else if (s == "--flat") hpIndexed = false;
         else if (s == "--qploc") {  // an explicit --overlap before it wins
-            if (opt.overlapWeight == 0.0f) opt.overlapWeight = ttu::HplocOptions::qploc().overlapWeight;
+            if (opt.overlapWeight == 0.0f) opt.overlapWeight = ttu::QplocOptions::qploc().overlapWeight;
             qplocMode = hpIndexed = true;  // vertex ids by default, like fast build (--flat after it: plain triangles)
         }
-        else if (s == "--fploc") { opt = ttu::HplocOptions::fploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
-        else if (s == "--aploc") { opt = ttu::HplocOptions::aploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
+        else if (s == "--fploc") { opt = ttu::QplocOptions::fploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
+        else if (s == "--aploc") { opt = ttu::QplocOptions::aploc(); opt.outputBytesPerTri = 96.0f; fplocMode = true; }
         else if (s == "--order" && a + 1 < argc) order = argv[++a];
         else if (s == "--flyhot" && a + 1 < argc) flyLaps = atoi(argv[++a]);
         else if (s == "--bounces" && a + 1 < argc) bounces = atoi(argv[++a]);
@@ -485,7 +485,7 @@ int main(int argc, char** argv) {
     // 6 scenes): fast build = deduplicated vertices + uint3 index buffer (its leaf blocks then share
     // vertices: ~35% smaller trees, 4-14% faster traces, builds level or faster than the soup);
     // fast trace = the packed float3 soup (same tree for every layout, fastest build). The inputs
-    // are made once, untimed, as an application would store them, and freed before H-PLOC builds.
+    // are made once, untimed, as an application would store them, and freed before our builder runs.
     // BENCH_OPTIX_LAYOUT=12 | 16 | idx forces one layout for both (16 = 16-byte stride, optix_types.h's
     // recommendation: 3-6% slower builds here).
     const char* lay = getenv("BENCH_OPTIX_LAYOUT");
@@ -558,18 +558,18 @@ int main(int argc, char** argv) {
         return ao;
     };
 
-    // ---- H-PLOC: built and traced without leaving the GPU
-    // QPLOC = the qploc() preset exactly; changed options show up as +option
+    // ---- our builder: built and traced without leaving the GPU
+    // qploc = the qploc() preset exactly; hploc = plain H-PLOC, the default options (no --qploc / --fploc / --aploc); changed options show up as +option
     std::string name = fplocMode ? (opt.groupGrowth > 0.0f ? "aploc" : "fploc") : qplocMode ? "qploc" : "hploc";
-    const ttu::HplocOptions q = ttu::HplocOptions::qploc();
+    const ttu::QplocOptions q = ttu::QplocOptions::qploc();
     if (hpIndexed != qplocMode) name += hpIndexed ? "+idx" : "+flat";
     if (opt.overlapWeight > 0.0f && !((qplocMode || fplocMode) && opt.overlapWeight == q.overlapWeight)) { char b[32]; snprintf(b, sizeof b, "+ov%g", opt.overlapWeight); name += b; }
     // The builder holds its working buffers and a worst-case output reservation (1.2 GB at 12.8M
     // triangles); after timing, its tree is copied out (all offsets are relative) and it is freed.
-    std::unique_ptr<ttu::HplocBuilder> hb;
-    CUdeviceptr hplocTree = 0;
-    uint32_t hplocComplets = 0;
-    size_t hplocBytes = 0;
+    std::unique_ptr<ttu::QplocBuilder> hb;
+    CUdeviceptr qplocTree = 0;
+    uint32_t qplocComplets = 0;
+    size_t qplocBytes = 0;
 
     // Process warm-up before anything is timed: every builder once on a slice of the scene (first-call
     // setup in CUDA's lazy module loading and in OptiX otherwise lands on whichever builder runs first).
@@ -577,7 +577,7 @@ int main(int argc, char** argv) {
         const uint32_t ns = std::min<uint32_t>(n, 1u << 16);
 
         for (char c : order) {
-            if (c == 'P') { ttu::HplocBuilder w(ns, opt); w.build(hpIndexed ? dVu : dVerts, ns, 0, hpIndexed ? dIdx : nullptr); CK(cudaDeviceSynchronize()); continue; }
+            if (c == 'P') { ttu::QplocBuilder w(ns, opt); w.build(hpIndexed ? dVu : dVerts, ns, 0, hpIndexed ? dIdx : nullptr); CK(cudaDeviceSynchronize()); continue; }
             if (c == 'T' && !fastTrace) continue;
             OptixAccelBuildOptions ao = optixOpts(c);
             OptixBuildInput bs1 = inputFor(c);  // a slice: the first ns triangles
@@ -596,13 +596,13 @@ int main(int argc, char** argv) {
         }
     }
 
-    // Builders in --order (B fast build, T fast trace, P H-PLOC; default BTP): each warmed up on the
+    // Builders in --order (B fast build, T fast trace, P ours; default BTP): each warmed up on the
     // full scene, then timed (timeBuild also drops its own first build).
     for (char c : order) {
         if (c == 'P') {
-            // no OptiX build after this one: free the 16-byte copy before H-PLOC's own peak
+            // no OptiX build after this one: free the 16-byte copy before our builder's own peak
             if (!hpIndexed && order.find_first_of("BT", order.find('P')) == std::string::npos) freeLayout();
-            hb = std::make_unique<ttu::HplocBuilder>(n, opt);
+            hb = std::make_unique<ttu::QplocBuilder>(n, opt);
             const float* hv = hpIndexed ? dVu : dVerts;
             const uint32_t* hix = hpIndexed ? dIdx : nullptr;
             hb->build(hv, n, 0, hix);
@@ -610,13 +610,13 @@ int main(int argc, char** argv) {
             const float ms = timeBuild(tm, [&] { hb->build(hv, n, 0, hix); });
             if (hb->overflowed()) { fprintf(stderr, "%s: output buffer too small\n", name.c_str()); return 3; }
             snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB", hb->completCount(), hb->blockCount(), hb->usedBytes() / 1048576.0);
-            CK(cudaMalloc((void**)&hplocTree, hb->usedBytes()));
-            CK(cudaMemcpy((void*)hplocTree, hb->bvh(), hb->usedBytes(), cudaMemcpyDeviceToDevice));
-            hplocComplets = hb->completCount();
-            hplocBytes = hb->usedBytes();
+            CK(cudaMalloc((void**)&qplocTree, hb->usedBytes()));
+            CK(cudaMemcpy((void*)qplocTree, hb->bvh(), hb->usedBytes(), cudaMemcpyDeviceToDevice));
+            qplocComplets = hb->completCount();
+            qplocBytes = hb->usedBytes();
             hb.reset();
-            dumpTree("hploc", hplocTree, hplocBytes);
-            trees.push_back({name, hplocTree, ms, note});
+            dumpTree("qploc", qplocTree, qplocBytes);
+            trees.push_back({name, qplocTree, ms, note});
             continue;
         }
         if (c == 'T' && !fastTrace) continue;
@@ -711,15 +711,15 @@ int main(int argc, char** argv) {
             std::vector<uint8_t> hdr(rootOff);
             CK(cudaMemcpy(hdr.data(), (void*)ref->base, rootOff, cudaMemcpyDeviceToHost));
             CUdeviceptr buf;
-            CK(cudaMalloc((void**)&buf, rootOff + hplocBytes));
-            const uint32_t total = (uint32_t)(rootOff + hplocBytes), leafSection = rootOff;
+            CK(cudaMalloc((void**)&buf, rootOff + qplocBytes));
+            const uint32_t total = (uint32_t)(rootOff + qplocBytes), leafSection = rootOff;
             const uint64_t self = buf;
             memcpy(&hdr[0x08], &total, 4);
             memcpy(&hdr[0x10], &leafSection, 4);
-            memcpy(&hdr[0x58], &hplocComplets, 4);
+            memcpy(&hdr[0x58], &qplocComplets, 4);
             memcpy(&hdr[0xd0], &self, 8);
             CK(cudaMemcpy((void*)buf, hdr.data(), rootOff, cudaMemcpyHostToDevice));
-            CK(cudaMemcpy((void*)(buf + rootOff), (void*)t.root, hplocBytes, cudaMemcpyDeviceToDevice));
+            CK(cudaMemcpy((void*)(buf + rootOff), (void*)t.root, qplocBytes, cudaMemcpyDeviceToDevice));
             CK(cudaFree((void*)t.root));
             t.root = buf + rootOff;
             t.base = buf;

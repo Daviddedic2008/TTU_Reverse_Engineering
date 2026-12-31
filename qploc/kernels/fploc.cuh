@@ -1,9 +1,9 @@
 #pragma once
-// FPLOC (fast PLOC): triangle blocks packed straight from the Morton order, before any tree; H-PLOC and the collapse then
+// FPLOC (fast PLOC): triangle blocks packed straight from the Morton order, before any tree; the binary tree stage and the collapse then
 // work on whole blocks, far fewer items than triangles. The collapse gives a block's runs a child slot each where slots allow.
 #include "collapse.cuh"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 constexpr int kWin = 64;  // sorted triangles one 16-lane group packs on its own
 
@@ -337,4 +337,4 @@ __global__ void __launch_bounds__(kBlock) blockCollapseKernel(const Node* __rest
     }
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc

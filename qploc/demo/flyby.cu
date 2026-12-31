@@ -8,7 +8,7 @@
 //         + / - speed   Left / Right step   Esc quit
 // Needs ttu_trace_status.cubin (the TTU kernel, exporting result slot 0x380 for the retry) and
 // bench_rt.optixir next to the exe.
-//   nvcc -O3 -std=c++17 -arch=sm_89 -I<OptiX>/include demo/flyby.cu hploc_builder.cu -o flyby.exe
+//   nvcc -O3 -std=c++17 -arch=sm_89 -I<OptiX>/include demo/flyby.cu qploc_builder.cu -o flyby.exe
 //        -lcuda -luser32 -lgdi32 -ladvapi32
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -31,7 +31,7 @@
 #include <string>
 #include <vector>
 
-#include "../hploc_builder.hpp"
+#include "../qploc_builder.hpp"
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
     fprintf(stderr, "CUDA %s: %s (line %d)\n", #x, cudaGetErrorString(e_), __LINE__); exit(2); } } while (0)
@@ -275,9 +275,9 @@ int main(int argc, char** argv) {
         for (CUdeviceptr p : {tmp, gas, dSize}) CK(cudaFree((void*)p));
     }
     {   // PLOC, then wrapped behind a copy of fast build's GAS header so OptiX can trace it too
-        ttu::HplocOptions opt;
+        ttu::QplocOptions opt;
         opt.outputBytesPerTri = 96.0f;
-        ttu::HplocBuilder hb(n, opt);
+        ttu::QplocBuilder hb(n, opt);
         bvh[0].buildMs = timed([&] { hb.build(dVerts, n); });
         if (hb.overflowed()) { fprintf(stderr, "PLOC output buffer too small\n"); return 3; }
         const size_t used = hb.usedBytes();

@@ -10,7 +10,7 @@
 // ceil(T / 3) blocks: its third move claims that many, and is its last.
 #include "collapse.cuh"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 // Per output unit, in the binary nodes' memory (free after the build). Only complets' entries are used.
 // Node::left = children arrived, Node::right = internal children | room for blocks << 8 (0: never moved, as many as it
@@ -352,4 +352,4 @@ __global__ void __launch_bounds__(kBlock) repackKernel(uint32_t* out, uint32_t c
     }
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc

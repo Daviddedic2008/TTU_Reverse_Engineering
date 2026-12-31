@@ -12,10 +12,10 @@ Papers/
 .eoss-framework-git-backup/
 
 # large scenes (over GitHub's 100 MB limit; regenerate from the OBJ downloads)
-hploc/scenes/powerplant.bin
-hploc/scenes/bistro.bin
-hploc/scenes/*.bin
-hploc/scenes/*.raw
+qploc/scenes/powerplant.bin
+qploc/scenes/bistro.bin
+qploc/scenes/*.bin
+qploc/scenes/*.raw
 
 # build leftovers
 *.exe
@@ -24,7 +24,7 @@ hploc/scenes/*.raw
 *.obj
 *.npy
 
-# generated scenes (regenerate with hploc/demo/mkcornell_simple.py) and report images
+# generated scenes (regenerate with qploc/demo/mkcornell_simple.py) and report images
 scenes/*.bin
 scenes/*.mat
 reports/pathtrace_img/
@@ -41,4 +41,7 @@ optix_dump/text2/
 optix_dump/*.sass
 
 # benchmark sweep logs
-hploc/sweep_logs/
+qploc/sweep_logs/
+
+# old name of qploc/: files left there by older checkouts
+/hploc/

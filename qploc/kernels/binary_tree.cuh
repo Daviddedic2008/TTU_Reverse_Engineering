@@ -1,8 +1,8 @@
 #pragma once
-// Stage 3, H-PLOC (Benthin, Meister et al., HPG 2024): the binary BVH in one kernel.
+// Stage 3 of QPLOC: the binary BVH in one kernel. The method is H-PLOC (Benthin, Meister et al., HPG 2024).
 #include "common.cuh"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 // Paper Algorithm 1 (outer loop) with Algorithm 2 (plocMerge) inlined. Each Morton range [L, R]
 // keeps its cluster list at clusters[L ...]; a list longer than the range's first 16 slots
@@ -14,11 +14,11 @@ __device__ __forceinline__ uint64_t delta(const uint32_t* __restrict__ codes, ui
 
 enum LeafBoxes { kStoredBoxes, kFlatTris, kIndexedTris };  // the leaves' boxes: in nodes[0..n) (FPLOC: blocks), or from the triangles' vertices
 template <int kLeaves>
-__global__ void __launch_bounds__(kHplocBlock, 1)  // (at 128 threads, capping registers for 10 / 12 blocks per SM measured 5-13% slower)
-hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
+__global__ void __launch_bounds__(kTreeBlock, 1)  // (at 128 threads, capping registers for 10 / 12 blocks per SM measured 5-13% slower)
+binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
             uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t n, const float* __restrict__ v, const uint32_t* __restrict__ vix) {
-    __shared__ uint32_t sIdx[kHplocBlock / 32][32], sCnt[kHplocBlock / 32][32];
-    __shared__ float sBox[kHplocBlock / 32][6][32];
+    __shared__ uint32_t sIdx[kTreeBlock / 32][32], sCnt[kTreeBlock / 32][32];
+    __shared__ float sBox[kTreeBlock / 32][6][32];
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
     const uint32_t ltMask = (1u << lane) - 1;
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -40,7 +40,7 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
         const uint32_t size = R - L + 1;
         const bool fin = active && size == n;
         uint32_t todo = __ballot_sync(kFull, (active && size > kThreshold) || fin);
-        // Fences only around merges (H-PLOC -1.4% Bistro, -4.3% Power Plant, +1.7% dragon vs a fence on each side of every climb step): the
+        // Fences only around merges (this stage -1.4% Bistro, -4.3% Power Plant, +1.7% dragon vs a fence on each side of every climb step): the
         // release is the fence after each merge's writes, the acquire this one, before a merge reads another warp's lists.
         if (todo) __threadfence();
         while (todo) {  // the whole warp merges each lane's list in turn
@@ -129,7 +129,7 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
                     for (int k = 0; k < 3; ++k) { nd.lo[k] = fminf(lo[k], nlo[k]); nd.hi[k] = fmaxf(hi[k], nhi[k]); }
                     nd.left = idx;
                     nd.right = nIdx;
-                    {  // two 16-byte stores: the struct copy compiled to eight 4-byte ones (H-PLOC -3%)
+                    {  // two 16-byte stores: the struct copy compiled to eight 4-byte ones (this stage -3%)
                         float4* dst = reinterpret_cast<float4*>(nodes + id);
                         dst[0] = make_float4(nd.lo[0], nd.lo[1], nd.lo[2], nd.hi[0]);
                         dst[1] = make_float4(nd.hi[1], nd.hi[2], __uint_as_float(idx), __uint_as_float(nIdx));
@@ -153,4 +153,4 @@ hplocKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint
     }
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc

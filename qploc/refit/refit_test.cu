@@ -1,4 +1,4 @@
-// refit_test <scene.raw|scene.bin> <ttu_trace_status.cubin> [rays]: checks HplocBuilder::refit and gives rough times.
+// refit_test <scene.raw|scene.bin> <ttu_trace_status.cubin> [rays]: checks QplocBuilder::refit and gives rough times.
 // Unmoved vertices: the refitted tree must equal the built one byte for byte. Then a chain of deformations, each applied to the
 // original vertices and refitted into the SAME tree: hits must match a tree built fresh on the moved triangles.
 #include <cuda.h>
@@ -14,7 +14,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
-#include "../hploc_builder.hpp"
+#include "../qploc_builder.hpp"
 #define CK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { printf("%s: %s\n", #x, cudaGetErrorString(e)); exit(1); } } while (0)
 #define CU(x) do { CUresult e = (x); if (e != CUDA_SUCCESS) { printf("%s: cuda error %d\n", #x, (int)e); exit(1); } } while (0)
 using Verts = std::vector<float>;
@@ -88,11 +88,11 @@ int main(int argc, char** argv) {
     int failed = 0;
     for (int mode = 0; mode < 3; ++mode) {
         if (mode == 2 && uniq.empty()) continue;
-        const bool ix = mode == 2; const auto opt = mode == 1 ? ttu::HplocOptions::fploc() : ttu::HplocOptions::qploc();
+        const bool ix = mode == 2; const auto opt = mode == 1 ? ttu::QplocOptions::fploc() : ttu::QplocOptions::qploc();
         auto put = [&](const Verts& v) { if (!ix) { CK(cudaMemcpy(dV, v.data(), v.size() * 4, cudaMemcpyHostToDevice)); return; }
             std::vector<float> w; for (uint32_t i : uniq) w.insert(w.end(), {v[3 * i], v[3 * i + 1], v[3 * i + 2]}); CK(cudaMemcpy(dU, w.data(), w.size() * 4, cudaMemcpyHostToDevice)); };
         const float* src = ix ? dU : dV; const uint32_t* di = ix ? dI : nullptr;
-        ttu::HplocBuilder hb(n, opt); put(base); hb.build(src, n, 0, di); hb.build(src, n, 0, di); CK(cudaDeviceSynchronize());
+        ttu::QplocBuilder hb(n, opt); put(base); hb.build(src, n, 0, di); hb.build(src, n, 0, di); CK(cudaDeviceSynchronize());
         const uint32_t complets = hb.completCount(); const size_t bytes = hb.usedBytes();
         printf("%s %s: %u triangles, %u complets, %.1f MB\n", argv[1], mode == 0 ? "QPLOC" : mode == 1 ? "FPLOC" : "QPLOC indexed", n, complets, bytes / 1e6);
         std::vector<uint32_t> A(bytes / 4), B(bytes / 4); CK(cudaMemcpy(A.data(), hb.bvh(), bytes, cudaMemcpyDeviceToHost));
@@ -103,7 +103,7 @@ int main(int argc, char** argv) {
                 printf("  unmoved: %zu of %zu words differ from the build%s\n", df, A.size(), df ? "  <-- FAIL" : ""); failed += df != 0; }
             const float tr = ms([&] { hb.refit(src, 0, di); }); const bool ov = hb.overflowed();
             Hits h = trace(hb.bvh(), dR, nr), r; float tb;
-            { ttu::HplocBuilder fresh(n, d.kind == 4 ? ttu::HplocOptions::qploc() : opt);  // FPLOC refuses the exploded mesh: blocks too empty
+            { ttu::QplocBuilder fresh(n, d.kind == 4 ? ttu::QplocOptions::qploc() : opt);  // FPLOC refuses the exploded mesh: blocks too empty
               fresh.build(src, n, 0, di); tb = ms([&] { fresh.build(src, n, 0, di); }); r = trace(fresh.bvh(), dR, nr); }
             long long diff = 0, hit = 0; for (int i = 0; i < nr; ++i) { const bool a = h.id[i] != ~0u, b = r.id[i] != ~0u; hit += b; diff += a != b || (a && std::fabs(h.t[i] - r.t[i]) > 1e-5f * D); }
             printf("  %-14s refit first %7.3f, repeated %7.3f ms, rebuild %7.3f ms | trace refit %6.3f ms, rebuilt %6.3f ms | repacked %u (%.1f%%), %.1f MB | hits %lld, differ %lld%s\n", d.name, t1, tr, tb, h.ms, r.ms, rep, 100.0 * rep / complets, hb.usedBytes() / 1e6, hit, diff, diff || ov ? "  <-- FAIL" : "");

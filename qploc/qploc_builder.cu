@@ -1,5 +1,5 @@
-// H-PLOC builder: see hploc_builder.hpp. Host side: buffers, kernel choice, the pipeline.
-#include "hploc_builder.hpp"
+// QPLOC builder: see qploc_builder.hpp. Host side: buffers, kernel choice, the pipeline.
+#include "qploc_builder.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -14,17 +14,17 @@
 #include <cub/device/device_scan.cuh>
 
 #include "kernels/collapse.cuh"
-#include "kernels/hploc.cuh"
+#include "kernels/binary_tree.cuh"
 #include "kernels/fploc.cuh"
 #include "kernels/aploc.cuh"
 #include "kernels/refit.cuh"
 #include "kernels/setup.cuh"
 
 #define HCK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
-    fprintf(stderr, "H-PLOC %s: %s\n", #x, cudaGetErrorString(e_)); exit(2); } } while (0)
+    fprintf(stderr, "QPLOC %s: %s\n", #x, cudaGetErrorString(e_)); exit(2); } } while (0)
 
 namespace ttu {
-using namespace hploc;
+using namespace qploc;
 namespace {
 
 inline unsigned grid(uint32_t n) { return (n + kBlock - 1) / kBlock; }
@@ -39,8 +39,8 @@ CollapseFn collapseFor(bool indexed) { return indexed ? collapseKernel<true> : c
 
 }  // namespace
 
-HplocBuilder::HplocBuilder(uint32_t maxTris, const HplocOptions& options) : opt_(options), maxTris_(maxTris) {
-    if (maxTris < 2 || maxTris >= (1u << 26)) throw std::runtime_error("H-PLOC: 2 <= n < 2^26");
+QplocBuilder::QplocBuilder(uint32_t maxTris, const QplocOptions& options) : opt_(options), maxTris_(maxTris) {
+    if (maxTris < 2 || maxTris >= (1u << 26)) throw std::runtime_error("QPLOC: 2 <= n < 2^26");
     const size_t n = maxTris;
     capUnits_ = 2 * maxTris + 1;  // worst case: every leaf its own block, n - 1 complets
     if (opt_.outputBytesPerTri > 0.0f)
@@ -57,9 +57,9 @@ HplocBuilder::HplocBuilder(uint32_t maxTris, const HplocOptions& options) : opt_
     compact_ = !opt_.packFirst;
     if (compact_) {
         // Arrays that are never needed at the same time share memory:
-        //   the binary tree (merges only, written from H-PLOC on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that,
+        //   the binary tree (merges only, written from step 3 on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that,
         //   and one box per output unit in refits;
-        //   the sorted codes, H-PLOC's lists and its parents (done after H-PLOC) hold the collapse's info, and refit's two lists.
+        //   the sorted codes, the cluster lists and parents (done after step 3) hold the collapse's info, and refit's two lists.
         const size_t early = (n * 20 + 255) / 256 * 256;
         HCK(cudaMalloc(&nodes_, std::max(std::max<size_t>(n, capUnits_) * sizeof(Node), early + cubTempBytes_)));
         cen_ = static_cast<float*>(nodes_);
@@ -101,7 +101,7 @@ HplocBuilder::HplocBuilder(uint32_t maxTris, const HplocOptions& options) : opt_
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSmIdx, collapseFor(true), kBlock, 0));
     perSm = std::min(perSm, perSmIdx);
     collapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
-    shards_ = getenv("HPLOC_SHARDS") ? atoi(getenv("HPLOC_SHARDS")) : (collapseBlocks_ + kBlocksPerShard - 1) / kBlocksPerShard;  // (the variable: tests only)
+    shards_ = getenv("QPLOC_SHARDS") ? atoi(getenv("QPLOC_SHARDS")) : (collapseBlocks_ + kBlocksPerShard - 1) / kBlocksPerShard;  // (the variable: tests only)
     HCK(cudaMalloc((void**)&counters_, shardAt(shards_) * 4));
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, blockCollapseKernel, kBlock, 0));
     blockCollapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
@@ -113,15 +113,15 @@ HplocBuilder::HplocBuilder(uint32_t maxTris, const HplocOptions& options) : opt_
     repackBlocks_ = sms * (perSm > 0 ? perSm : 1);
 }
 
-HplocBuilder::~HplocBuilder() {
+QplocBuilder::~QplocBuilder() {
     if (compact_) cen_ = nullptr, codesA_ = ids_ = clusters_ = parent_ = info_ = nullptr, cubTemp_ = nullptr;  // parts of other arrays
     for (void* p : {out_, (void*)codesA_, (void*)codesB_, (void*)ids_, (void*)cen_, (void*)slots_, (void*)info_, nodes_,
                     (void*)cnt_, (void*)clusters_, (void*)parent_, (void*)counters_, cubTemp_, (void*)stage_, runs_, scanTemp_})
         if (p) cudaFree(p);
 }
 
-void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const uint32_t* dIdx) {
-    if (n < 2 || n > maxTris_) throw std::runtime_error("H-PLOC: bad triangle count");
+void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const uint32_t* dIdx) {
+    if (n < 2 || n > maxTris_) throw std::runtime_error("QPLOC: bad triangle count");
     // compact: merges only, numbered from n (a leaf's box comes from its vertices, its count is 1)
     Node* nodes = compact_ ? static_cast<Node*>(nodes_) - n : static_cast<Node*>(nodes_);
     uint32_t* cnt = compact_ ? cnt_ - n : cnt_;
@@ -135,8 +135,8 @@ void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
     const bool fploc = opt_.packFirst && n > 16;  // more than one block
     if (fploc && dIdx) throw std::runtime_error("FPLOC: flat triangle lists only");
 
-    // HPLOC_STAGES=1: print per-stage GPU times (setup+keys, sort, H-PLOC, collapse); syncs, debug only
-    static const bool stages = getenv("HPLOC_STAGES") != nullptr;
+    // QPLOC_STAGES=1: print per-stage GPU times (setup+keys, sort, binary tree, collapse); syncs, debug only
+    static const bool stages = getenv("QPLOC_STAGES") != nullptr;
     cudaEvent_t ev[5] = {}, evPack = nullptr;
     auto mark = [&](int k) { if (stages) { if (!ev[k]) HCK(cudaEventCreate(&ev[k])); HCK(cudaEventRecord(ev[k], st)); } };
     for (auto& e : ev) e = nullptr;
@@ -167,18 +167,18 @@ void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
         HCK(cudaMemsetAsync(slots_, 0xff, (size_t)maxBlockSlots(m) * 8, st));
         if (stages) { HCK(cudaEventCreate(&evPack)); HCK(cudaEventRecord(evPack, st)); }
         if (opt_.groupGrowth > 0.0f) {  // APLOC; the child lists go in cnt_ (2 n entries, at most 1.5 m used)
-            aplocKernel<<<(m + kHplocBlock - 1) / kHplocBlock, kHplocBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, m, opt_.groupGrowth);
+            aplocKernel<<<(m + kTreeBlock - 1) / kTreeBlock, kTreeBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, m, opt_.groupGrowth);
             mark(3);
             aplocCollapseKernel<<<aplocCollapseBlocks_, kBlock, 0, st>>>(nodes, slots_, info_, stage_, counters_, static_cast<uint32_t*>(out_), capUnits_, m, opt_.overlapWeight, runs, cnt_);
         } else {
-        hplocKernel<kStoredBoxes><<<(m + kHplocBlock - 1) / kHplocBlock, kHplocBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, m, nullptr, nullptr);
+        binaryTreeKernel<kStoredBoxes><<<(m + kTreeBlock - 1) / kTreeBlock, kTreeBlock, 0, st>>>(codesB_, nodes, cnt_, clusters_, parent_, counters_, slots_, info_, m, nullptr, nullptr);
         mark(3);
         // 4. collapse; the blocks are copied into place
         blockCollapseKernel<<<blockCollapseBlocks_, kBlock, 0, st>>>(nodes, slots_, info_, stage_, counters_, static_cast<uint32_t*>(out_), capUnits_, m, opt_.overlapWeight, runs);
         }
     } else {
-    // 3. H-PLOC
-    (dIdx ? hplocKernel<kIndexedTris> : hplocKernel<kFlatTris>)<<<(n + kHplocBlock - 1) / kHplocBlock, kHplocBlock, 0, st>>>(codesB_, nodes, cnt, clusters_, parent_, counters_, slots_, info_, n, dVerts, dIdx);
+    // 3. binary tree
+    (dIdx ? binaryTreeKernel<kIndexedTris> : binaryTreeKernel<kFlatTris>)<<<(n + kTreeBlock - 1) / kTreeBlock, kTreeBlock, 0, st>>>(codesB_, nodes, cnt, clusters_, parent_, counters_, slots_, info_, n, dVerts, dIdx);
     mark(3);
     // 4. collapse + encode
     collapseFor(dIdx != nullptr)<<<collapseBlocks_, kBlock, 0, st>>>(nodes, cnt, slots_, info_, dVerts, cls, counters_,
@@ -191,8 +191,8 @@ void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
         HCK(cudaEventSynchronize(ev[4]));
         float t[4];
         for (int k = 0; k < 4; ++k) HCK(cudaEventElapsedTime(&t[k], ev[k], ev[k + 1]));
-        fprintf(stderr, "STAGES setup %.3f sort %.3f hploc %.3f collapse %.3f ms (leaves %u)\n", t[0], t[1], t[2], t[3], n);
-        if (evPack) { float p; HCK(cudaEventElapsedTime(&p, ev[2], evPack)); fprintf(stderr, "PACK %.3f of the hploc time\n", p); cudaEventDestroy(evPack); }
+        fprintf(stderr, "STAGES setup %.3f sort %.3f tree %.3f collapse %.3f ms (leaves %u)\n", t[0], t[1], t[2], t[3], n);
+        if (evPack) { float p; HCK(cudaEventElapsedTime(&p, ev[2], evPack)); fprintf(stderr, "PACK %.3f of the binary tree time\n", p); cudaEventDestroy(evPack); }
         for (auto e : ev) cudaEventDestroy(e);
     }
     // Submit now: under Windows WDDM the driver otherwise holds the batch back until the next
@@ -200,8 +200,8 @@ void HplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
     (void)cudaStreamQuery(st);
 }
 
-void HplocBuilder::refit(const float* dVerts, cudaStream_t st, const uint32_t* dIdx) {
-    if (!built_) throw std::runtime_error("H-PLOC: refit before build");
+void QplocBuilder::refit(const float* dVerts, cudaStream_t st, const uint32_t* dIdx) {
+    if (!built_) throw std::runtime_error("QPLOC: refit before build");
     // build scratch, free by now: boxes in the binary nodes, start list and repack list in the sort's arrays (compact: the repack list replaces info, which only
     // prepareKernel reads)
     Node* box = static_cast<Node*>(nodes_);
@@ -215,19 +215,19 @@ void HplocBuilder::refit(const float* dVerts, cudaStream_t st, const uint32_t* d
     (void)cudaStreamQuery(st);  // submit now, as in build()
 }
 
-uint32_t HplocBuilder::counter(int i) const {
+uint32_t QplocBuilder::counter(int i) const {
     uint32_t c = 0;
     HCK(cudaMemcpy(&c, counters_ + i, 4, cudaMemcpyDeviceToHost));
     return c;
 }
-uint32_t HplocBuilder::completCount() const { return counter(cAlloc) - blockCount(); }
-uint32_t HplocBuilder::blockCount() const {  // cBlocks: FPLOC, APLOC and refits
+uint32_t QplocBuilder::completCount() const { return counter(cAlloc) - blockCount(); }
+uint32_t QplocBuilder::blockCount() const {  // cBlocks: FPLOC, APLOC and refits
     uint32_t c = counter(cBlocks);
     for (int s = 0; s < shards_; ++s) c += counter(shardAt(s) + sBlocks);
     return c;
 }
-uint32_t HplocBuilder::repackedCount() const { return counter(cRepack); }
-bool HplocBuilder::overflowed() const { return counter(cOverflow) != 0; }
-size_t HplocBuilder::usedBytes() const { return (size_t)counter(cAlloc) * 128; }
+uint32_t QplocBuilder::repackedCount() const { return counter(cRepack); }
+bool QplocBuilder::overflowed() const { return counter(cOverflow) != 0; }
+size_t QplocBuilder::usedBytes() const { return (size_t)counter(cAlloc) * 128; }
 
 }  // namespace ttu

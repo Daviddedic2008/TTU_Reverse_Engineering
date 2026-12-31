@@ -5,7 +5,7 @@
 //   nvcc --optix-ir -arch=compute_89 -DCUBE_LIGHT -use_fast_math -I<OptiX>/include -I<OptiX>/SDK -I<OptiX>/SDK/cuda
 //        -I<OptiX>/SDK/support -I<OptiX>/SDK/optixPathTracer bench/pt_cornell.cu -o pt_cube.optixir
 //   nvcc -O3 -std=c++17 -arch=sm_89 -I<OptiX>/include -I<OptiX>/SDK -I<OptiX>/SDK/support -I<OptiX>/SDK/optixPathTracer
-//        demo/cornell_live.cu hploc_builder.cu -o cornell_live.exe -lcuda -luser32 -lgdi32
+//        demo/cornell_live.cu qploc_builder.cu -o cornell_live.exe -lcuda -luser32 -lgdi32
 //   dragon_live.exe: the same build with -DDEFAULT_SCENE=\"cornell_glassdragon.bin\" -o dragon_live.exe
 //   cornell_live <cornell_dragons.bin>     (e.g. ../scenes/cornell_simple.bin from demo/mkcornell_simple.py; needs <scene>.mat and pt_cube.optixir in the working dir)
 // Each displayed frame is a fresh average of 20 launches; the light loops in position and colour every 8 s.
@@ -27,7 +27,7 @@
 #include <iterator>
 #include <string>
 #include <vector>
-#include "../hploc_builder.hpp"
+#include "../qploc_builder.hpp"
 
 #define CK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { fprintf(stderr, "%s:%d %s\n", __FILE__, __LINE__, cudaGetErrorString(e_)); exit(1); } } while (0)
 #define OX(x) do { OptixResult r_ = (x); if (r_ != OPTIX_SUCCESS) { fprintf(stderr, "%s:%d optix %d\n", __FILE__, __LINE__, (int)r_); exit(1); } } while (0)
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
     char exePath[MAX_PATH]; GetModuleFileNameA(nullptr, exePath, MAX_PATH);
     std::string exeDir = exePath; exeDir = exeDir.substr(0, exeDir.find_last_of("\\/") + 1);
     std::string scene = argc > 1 ? argv[1] : exeDir + "..\\scenes\\" DEFAULT_SCENE;
-    if (!exists(scene)) fail("scene not found: " + scene + "\n\nGenerate it with:\n  python hploc/demo/mkcornell_simple.py <OptiX SDK>/SDK/optixPathTracer/optixPathTracer.cpp scenes/cornell_simple.bin\nor pass a scene path as the first argument.");
+    if (!exists(scene)) fail("scene not found: " + scene + "\n\nGenerate it with:\n  python qploc/demo/mkcornell_simple.py <OptiX SDK>/SDK/optixPathTracer/optixPathTracer.cpp scenes/cornell_simple.bin\nor pass a scene path as the first argument.");
 
     // scene + materials; the SDK ceiling light becomes a white panel, the light sphere appended
     std::vector<float> v;
@@ -119,8 +119,8 @@ int main(int argc, char** argv) {
     // H-PLOC tree at a fixed offset kHdrPad into gasBuf. The TTU kernel traces it directly (the RT core does not
     // read the GAS header: optix_dump/FINDINGS.md), so OptiX is only set up when OptiX mode is used; then an
     // OptiX GAS header is placed right in front of the tree so optixTrace accepts it too.
-    ttu::HplocOptions opt; opt.outputBytesPerTri = 96.0f;
-    ttu::HplocBuilder hb(n, opt);
+    ttu::QplocOptions opt; opt.outputBytesPerTri = 96.0f;
+    ttu::QplocBuilder hb(n, opt);
     constexpr size_t kHdrPad = 4096;
     const size_t maxBytes = (size_t)(96.0 * n) + (1 << 20);
     CUdeviceptr gasBuf; CK(cudaMalloc((void**)&gasBuf, kHdrPad + maxBytes));

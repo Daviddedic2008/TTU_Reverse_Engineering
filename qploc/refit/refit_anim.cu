@@ -17,7 +17,7 @@
 #include <string>
 #include <tuple>
 #include <vector>
-#include "../hploc_builder.hpp"
+#include "../qploc_builder.hpp"
 #define CK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { printf("%s: %s\n", #x, cudaGetErrorString(e)); exit(1); } } while (0)
 #define CU(x) do { CUresult e = (x); if (e != CUDA_SUCCESS) { printf("%s: cuda error %d\n", #x, (int)e); exit(1); } } while (0)
 #define OX(x) do { OptixResult e = (x); if (e != OPTIX_SUCCESS) { printf("%s: optix error %d\n", #x, (int)e); exit(1); } } while (0)
@@ -138,7 +138,7 @@ int main(int argc, char** argv) {
     for (void** p : {(void**)&oId, (void**)&oT, (void**)&oS0, (void**)&oS1, (void**)&rId, (void**)&rT}) CK(cudaMalloc(p, nc * 4ull)); CK(cudaMalloc((void**)&dCount, 16));
     std::ifstream cf(argv[2], std::ios::binary); std::vector<char> cub((std::istreambuf_iterator<char>(cf)), std::istreambuf_iterator<char>()); CUmodule mod; CU(cuModuleLoadData(&mod, cub.data())); CU(cuModuleGetFunction(&fnTrace, mod, "ttu_bvh_trace"));
     OX(optixInit()); OptixDeviceContext ctx; OptixDeviceContextOptions co{}; OX(optixDeviceContextCreate(0, &co, &ctx));
-    Optix oR(ctx, (CUdeviceptr)dU, nv, (CUdeviceptr)dI, n, true), oB(ctx, (CUdeviceptr)dU, nv, (CUdeviceptr)dI, n, false); ttu::HplocBuilder qR(n, ttu::HplocOptions::qploc()), qB(n, ttu::HplocOptions::qploc());
+    Optix oR(ctx, (CUdeviceptr)dU, nv, (CUdeviceptr)dI, n, true), oB(ctx, (CUdeviceptr)dU, nv, (CUdeviceptr)dI, n, false); ttu::QplocBuilder qR(n, ttu::QplocOptions::qploc()), qB(n, ttu::QplocOptions::qploc());
     printf("%u triangles, %u vertices, %d camera rays, %d rounds x %d movements x %d frames\n", n, nv, nc, rounds, nm, frames * loops);
     for (int i = 0; i < 12; ++i) { spinKernel<<<64, 128>>>(300000000ll); for (int k = 0; k < 40; ++k) flushL2(); }
     FILE* csv = fopen(argv[4], "w"); if (!csv) { printf("cannot write %s\n", argv[4]); return 1; }

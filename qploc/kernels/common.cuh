@@ -1,12 +1,12 @@
 #pragma once
-// Shared by every kernel of the H-PLOC builder: constants, the binary node, the counter slots,
-// small math. Included only by hploc_builder.cu (one translation unit).
+// Shared by every kernel of the QPLOC builder: constants, the binary node, the counter slots,
+// small math. Included only by qploc_builder.cu (one translation unit).
 #include <cfloat>
 #include <cstdint>
 
 #include "../../bvh/blas.hpp"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 using namespace ttu::layout;
 
@@ -15,22 +15,22 @@ constexpr uint64_t kInvalid64 = ~0ull;
 constexpr uint32_t kFull = 0xffffffffu;
 constexpr uint32_t kThreshold = 16;  // merge threshold: half the warp (paper 3.2)
 constexpr int kRadius = 8;           // nearest-neighbour search radius (paper 4; 16 measured no better)
-// Triangles per wide-tree leaf: the main quality/build-time knob; override with -DHPLOC_MAX_LEAF=n.
+// Triangles per wide-tree leaf: the main quality/build-time knob; override with -DQPLOC_MAX_LEAF=n.
 // With leaves kept whole in a block (collapse.cuh), 10 beats 8 (rays -0.7%, build -2%, tree -6% on average) and 12 (too many no longer fit one block).
 // Limit 12: a block always holds >= 2 triangles, so a 12-triangle leaf spans <= 7 blocks, the
 // most a child record can encode (triangleBlocksCovered is 3 bits).
-#ifndef HPLOC_MAX_LEAF
-#define HPLOC_MAX_LEAF 10
+#ifndef QPLOC_MAX_LEAF
+#define QPLOC_MAX_LEAF 10
 #endif
-constexpr uint32_t kMaxLeaf = HPLOC_MAX_LEAF;
+constexpr uint32_t kMaxLeaf = QPLOC_MAX_LEAF;
 static_assert(kMaxLeaf >= 1 && kMaxLeaf <= 12, "a leaf must fit one child record (see above)");
 constexpr int kWide = 12;            // children per complet
 constexpr int kMortonBits = 32;      // 10 per axis + 2 for the longest sides (mortonCode); equal codes keep index order (stable sort). 60 bits: build +13 to +35%
 constexpr int kBlock = 128;
-// H-PLOC runs one warp per block: its warps share nothing, and a block's registers stay held until its
-// slowest warp ends. Measured H-PLOC stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
+// The binary tree stage runs one warp per block: its warps share nothing, and a block's registers stay held until its
+// slowest warp ends. Measured, this stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
 // (64 threads: -4.0 / -2.9 / +0.3%; 64 held to 18 blocks per SM: slower).
-constexpr int kHplocBlock = 32;
+constexpr int kTreeBlock = 32;
 // Work slots the collapse can use: each slot chain ends in its own complet with > kMaxLeaf triangles
 // (internal children always have more), so at most n / (kMaxLeaf + 1) chains, plus the root's.
 __host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
@@ -46,7 +46,7 @@ enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cPrimsDone = 128, cTi
        cShards = 256 };
 // QPLOC's busiest counters are split, one 128-byte line per kBlocksPerShard running collapse blocks from cShards on: one on the RTX 4050 (140 blocks), more on bigger cards.
 // sDone: triangles in finished leaves; sBlocks: blocks written. Only the sum over the shards counts. They only grow, so a sum read while others still add is
-// never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: H-PLOC +7% to +33%.)
+// never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: binary tree stage +7% to +33%.)
 constexpr int kBlocksPerShard = 160;
 enum { sDone = 0, sBlocks, sCount };
 __host__ __device__ constexpr uint32_t shardAt(uint32_t s) { return cShards + 32 * s; }
@@ -126,4 +126,4 @@ __device__ const float* stageTriangles(const float* __restrict__ v, uint32_t n, 
     return sh + 9 * threadIdx.x;
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc
