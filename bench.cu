@@ -347,7 +347,7 @@ int main(int argc, char** argv) {
     // Warm-up before anything is timed: each builder once on a slice of the scene (first-call setup would otherwise land on whichever builder runs first).
     for (char c : order) {
         const uint32_t ns = std::min<uint32_t>(n, 1u << 16);
-        if (c == 'P') { ttu::HplocBuilder w(ns); w.build(dVu, ns, dIdx); CK(cudaDeviceSynchronize()); continue; }
+        if (c == 'P') { ttu::QplocBuilder w(ns); w.build(dVu, ns, dIdx); CK(cudaDeviceSynchronize()); continue; }
         OptixBuildInput part = bi;
         part.triangleArray.numIndexTriplets = ns;
         OptixAccelBufferSizes bs{};
@@ -365,7 +365,7 @@ int main(int argc, char** argv) {
     // Each builder is warmed up on the full scene, then timed (timeBuild also drops its own first build).
     for (char c : order) {
         if (c == 'P') {
-            auto hb = std::make_unique<ttu::HplocBuilder>(n);
+            auto hb = std::make_unique<ttu::QplocBuilder>(n);
             hb->build(dVu, n, dIdx);
             memMark();
             const float ms = timeBuild(tm, [&] { hb->build(dVu, n, dIdx); });

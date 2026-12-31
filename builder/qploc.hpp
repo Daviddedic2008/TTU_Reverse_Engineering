@@ -3,7 +3,7 @@
 // Four steps (qploc.cu, build()), all on the GPU, no host round trips:
 //   1. setup     setup.cuh     scene bounds and centroids, then a 32-bit Morton code per triangle
 //   2. sort      CUB radix sort (merge sort from 4,865 to 80,000 triangles) of (code, triangle ID); the sorted IDs are the cluster list
-//   3. H-PLOC    hploc.cuh     (Benthin, Meister et al., HPG 2024) the binary BVH: an implicit LBVH climb (Apetrei 2014)
+//   3. tree      binary_tree.cuh  H-PLOC (Benthin, Meister et al., HPG 2024) the binary BVH: an implicit LBVH climb (Apetrei 2014)
 //                              that runs PLOC (radius 8) on any Morton range over 16 clusters
 //   4. collapse  collapse.cuh  binary tree -> 12-wide nodes, opening the child with the largest area + overlap with the
 //                              others, and the leaves' triangles packed into blocks, in one persistent kernel
@@ -13,12 +13,12 @@
 
 namespace ttu {
 
-class HplocBuilder {
+class QplocBuilder {
 public:
-    explicit HplocBuilder(uint32_t maxTris);  // allocates everything up front
-    ~HplocBuilder();
-    HplocBuilder(const HplocBuilder&) = delete;
-    HplocBuilder& operator=(const HplocBuilder&) = delete;
+    explicit QplocBuilder(uint32_t maxTris);  // allocates everything up front
+    ~QplocBuilder();
+    QplocBuilder(const QplocBuilder&) = delete;
+    QplocBuilder& operator=(const QplocBuilder&) = delete;
 
     // verts: 3 floats per vertex, idx: 3 vertex indices per triangle, both on the GPU. Enqueues the full build and returns at
     // once. Primitive IDs are the triangle indices. Needs 2 <= n <= maxTris < 2^26.
@@ -41,7 +41,7 @@ private:
     float* cen_ = nullptr;          // centroids (setup)
     uint64_t* slots_ = nullptr;     // collapse work slots
     uint32_t* info_ = nullptr;      // per complet: parent | slot in parent << 28
-    void* nodes_ = nullptr;         // binary nodes, merges only (a leaf is its triangle); before H-PLOC: centroids, unsorted codes and IDs, sort scratch
+    void* nodes_ = nullptr;         // binary nodes, merges only (a leaf is its triangle); before step 3: centroids, unsorted codes and IDs, sort scratch
     uint32_t *cnt_ = nullptr, *clusters_ = nullptr, *parent_ = nullptr;
     uint32_t* counters_ = nullptr;
     void* cubTemp_ = nullptr;

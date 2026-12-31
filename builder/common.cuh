@@ -1,12 +1,12 @@
 #pragma once
-// Shared by every kernel of the H-PLOC builder: constants, the binary node, the counter slots,
-// small math. Included only by hploc_builder.cu (one translation unit).
+// Shared by every kernel of the QPLOC builder: constants, the binary node, the counter slots,
+// small math. Included only by qploc_builder.cu (one translation unit).
 #include <cfloat>
 #include <cstdint>
 
 #include "blas.hpp"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 using namespace ttu::layout;
 
@@ -22,10 +22,10 @@ constexpr uint32_t kMaxLeaf = 10;
 constexpr int kWide = 12;            // children per complet
 constexpr int kMortonBits = 32;      // 10 per axis + 2 for the longest sides (mortonCode); equal codes keep index order (stable sort). 60 bits: build +13 to +35%
 constexpr int kBlock = 128;
-// H-PLOC runs one warp per block: its warps share nothing, and a block's registers stay held until its
-// slowest warp ends. Measured H-PLOC stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
+// The binary tree stage runs one warp per block: its warps share nothing, and a block's registers stay held until its
+// slowest warp ends. Measured, this stage vs 128 threads: dragon -6.8%, Bistro -5.2%, Power Plant -1.7%
 // (64 threads: -4.0 / -2.9 / +0.3%; 64 held to 18 blocks per SM: slower).
-constexpr int kHplocBlock = 32;
+constexpr int kTreeBlock = 32;
 // Work slots the collapse can use: each slot chain ends in its own complet with > kMaxLeaf triangles
 // (internal children always have more), so at most n / (kMaxLeaf + 1) chains, plus the root's.
 __host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
@@ -38,7 +38,7 @@ constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leav
 enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cTicket = 160, cOverflow = 224, cShards = 256 };
 // QPLOC's busiest counters are split, one 128-byte line per kBlocksPerShard running collapse blocks from cShards on: one on the RTX 4050 (140 blocks), more on bigger cards.
 // sDone: triangles in finished leaves; sBlocks: blocks written. Only the sum over the shards counts. They only grow, so a sum read while others still add is
-// never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: H-PLOC +7% to +33%.)
+// never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: binary tree stage +7% to +33%.)
 constexpr int kBlocksPerShard = 160;
 enum { sDone = 0, sBlocks, sCount };
 __host__ __device__ constexpr uint32_t shardAt(uint32_t s) { return cShards + 32 * s; }
@@ -96,4 +96,4 @@ __device__ __forceinline__ void leafBox(const float* __restrict__ v, const uint3
     triBox(t, lo, hi);
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc

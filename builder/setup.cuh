@@ -2,7 +2,7 @@
 // Stage 1, setup: counters, bounds (the only pass over the vertices), Morton keys.
 #include "common.cuh"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 __global__ void initKernel(uint32_t* counters, uint32_t n) {  // one block of 32 + shards threads
     if (threadIdx.x >= 32) for (uint32_t k = 0; k < sCount; ++k) counters[shardAt(threadIdx.x - 32) + k] = 0;
@@ -73,7 +73,7 @@ __device__ __forceinline__ uint32_t mortonCode(const float c[3], const uint32_t*
     return code;
 }
 
-// Morton code + index for the sort; also resets the H-PLOC parent array and the work slots.
+// Morton code + index for the sort; also resets the binary tree's parent array and the work slots.
 __global__ void __launch_bounds__(kBlock) keyKernel(const float* __restrict__ cen, uint32_t n, const uint32_t* counters,
                                                     uint32_t* codes, uint32_t* ids, uint32_t* parent, uint64_t* slots) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -85,4 +85,4 @@ __global__ void __launch_bounds__(kBlock) keyKernel(const float* __restrict__ ce
     if (i < maxSlots(n)) slots[i] = kInvalid64;  // only the usable slots (setup -6 to -8%)
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc

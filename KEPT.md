@@ -2,15 +2,15 @@
 
 | File | What it is | Compared with the full repository |
 |---|---|---|
-| `run.py` | runs the benchmark, prints the table | `hploc/sweep_logs/suite.py`: same runs, order, seeds and ray counts |
-| `bench.cu` | one run: builds, then rays | `hploc/bench/bench.cu`, only its `--qploc --suite` path |
-| `builder/qploc.*` | builder, host side | `hploc/hploc_builder.*`, only QPLOC with indexed input |
+| `run.py` | runs the benchmark, prints the table | `qploc/sweep_logs/suite.py`: same runs, order, seeds and ray counts |
+| `bench.cu` | one run: builds, then rays | `qploc/bench/bench.cu`, only its `--qploc --suite` path |
+| `builder/qploc.*` | builder, host side | `qploc/qploc_builder.*`, only QPLOC with indexed input |
 | `builder/setup.cuh` | bounds, Morton codes | indexed input only |
-| `builder/hploc.cuh` | binary tree | unchanged |
+| `builder/binary_tree.cuh` | binary tree | unchanged |
 | `builder/collapse.cuh` | 12-wide nodes, triangle blocks | indexed input only |
 | `builder/common.cuh` | constants, counters | unused ones removed |
 | `builder/blas.hpp` | the RT core's memory format | `bvh/blas.hpp` without the CPU packer |
-| `sah.py` | SAH of both trees | the SAH part of `hploc/prof/treeprof.cpp`, in Python |
+| `sah.py` | SAH of both trees | the SAH part of `qploc/prof/treeprof.cpp`, in Python |
 | `scenes.py` | downloads and converts the scenes | new; same conversion as before |
 | `build.sh` | compiles on Linux | new |
 | `views/` | the 32 cameras of each scene | unchanged |
@@ -23,7 +23,7 @@ The main branch has the same builder. In `collapse.cuh` and `common.cuh`:
 - **Leaves stay whole.** A block that would end in the middle of a leaf ends before that leaf. Only leaves too big for one block are split.
 - **Leaves hold up to 10 triangles**, not 8.
 
-In `qploc.cu` and `hploc.cuh`:
+In `qploc.cu` and `binary_tree.cuh`:
 
 - **Merge sort for small scenes**, from 4,865 to 80,000 triangles. Same order, so the same tree. The 5 scenes are all larger.
 - **Less memory.** The binary tree stores merges only (a triangle's box comes from its vertices), arrays that are never needed together share memory, and the
@@ -36,7 +36,7 @@ make builds 4.4% faster. Against OptiX fast build, the lead in ray time went fro
 
 These checks were made before those changes, with the same builder on both sides.
 
-- **Kernels**: the PTX of the bounds and H-PLOC kernels is identical, and the Morton one differs only in a label. The collapse kernel has the same instructions plus 3
+- **Kernels**: the PTX of the bounds and binary tree kernels is identical, and the Morton one differs only in a label. The collapse kernel has the same instructions plus 3
   constants, in a fallback for vertex IDs above 2^26 that no scene here reaches. The counter reset clears 3 unused counters fewer.
 - **Results**: old and new benchmark on the RTX 4050 Laptop, dragon and bistro (2 seeds each) and powerplant (1 seed): same trees, same SAH, no wrong hits, build times within
   1%, trace times within 0.8%. Camera, ambient occlusion, shadow 1 and bounce 1 batches have the same rays and hits. The later kinds vary slightly from run to run, in the old
@@ -47,7 +47,7 @@ These checks were made before those changes, with the same builder on both sides
 
 ## Left out
 
-- Other builders: H-PLOC preset, FPLOC, APLOC, the CPU builder, refit, and experiments. Flat triangle input.
+- Other builders: plain H-PLOC, FPLOC, APLOC, the CPU builder, refit, and experiments. Flat triangle input.
 - Other benchmark modes: flythroughs, path tracer, OptiX fast trace, OptiX pipelines, fan rays. Stage timers.
 - The other 5 scenes, reports, papers, demos, profiling scripts, OptiX dumps and most of EOSS.
 

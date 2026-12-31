@@ -2,7 +2,7 @@
 // Stage 4, collapse + encode: the binary BVH becomes complets and triangle blocks, in one kernel.
 #include "common.cuh"
 
-namespace ttu::hploc {
+namespace ttu::qploc {
 
 // Blocks and complets are assembled as 32 little-endian words (the layout of blas.hpp):
 //   block:   w0-2 anchor xyz, w3-29 payload (payload bit 0 = block bit 96), w30 prim0 | class << 29,
@@ -562,4 +562,4 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
     }
 }
 
-}  // namespace ttu::hploc
+}  // namespace ttu::qploc
