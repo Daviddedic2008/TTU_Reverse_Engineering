@@ -61,7 +61,7 @@ binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt,
                 const float4 a = __ldcg(reinterpret_cast<const float4*>(nodes + idx));
                 const float4 b = __ldcg(reinterpret_cast<const float4*>(nodes + idx) + 1);
                 lo[0] = a.x; lo[1] = a.y; lo[2] = a.z; hi[0] = a.w; hi[1] = b.x; hi[2] = b.y;
-                myCnt = __ldcg(&cnt[idx]);
+                myCnt = kLeaves == kStoredBoxes ? __ldcg(&cnt[idx]) : countOf(__float_as_uint(b.z), __float_as_uint(b.w));
             }
             auto compact = [&](bool keep) -> uint32_t {
                 const uint32_t b = __ballot_sync(kFull, keep);
@@ -128,14 +128,15 @@ binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt,
                     const uint32_t id = base + __popc(cm & ltMask);
                     Node nd;
                     for (int k = 0; k < 3; ++k) { nd.lo[k] = fminf(lo[k], nlo[k]); nd.hi[k] = fmaxf(hi[k], nhi[k]); }
-                    nd.left = idx;
-                    nd.right = nIdx;
+                    const uint32_t pk = kLeaves == kStoredBoxes ? 0 : packCount(myCnt + nCnt);
+                    nd.left = idx | pk << 27;
+                    nd.right = nIdx | pk >> 5 << 27;
                     {  // two 16-byte stores: the struct copy compiled to eight 4-byte ones (this stage -3%)
                         float4* dst = reinterpret_cast<float4*>(nodes + id);
                         dst[0] = make_float4(nd.lo[0], nd.lo[1], nd.lo[2], nd.hi[0]);
-                        dst[1] = make_float4(nd.hi[1], nd.hi[2], __uint_as_float(idx), __uint_as_float(nIdx));
+                        dst[1] = make_float4(nd.hi[1], nd.hi[2], __uint_as_float(nd.left), __uint_as_float(nd.right));
                     }
-                    cnt[id] = myCnt + nCnt;
+                    if (kLeaves == kStoredBoxes) cnt[id] = myCnt + nCnt;
                     idx = id; myCnt += nCnt;
                     for (int k = 0; k < 3; ++k) { lo[k] = nd.lo[k]; hi[k] = nd.hi[k]; }
                 }

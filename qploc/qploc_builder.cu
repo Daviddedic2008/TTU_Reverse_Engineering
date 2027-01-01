@@ -48,32 +48,34 @@ QplocBuilder::QplocBuilder(uint32_t maxTris, const QplocOptions& options) : opt_
     int dev = 0, sms = 0, perSm = 0;
     HCK(cudaGetDevice(&dev));
     HCK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
-    HCK(cudaMalloc(&out_, bvhBytes()));
     // Sort scratch: radix for all of it, merge for the small scenes.
     size_t mb = 0;
     cub::DeviceRadixSort::SortPairs(nullptr, cubTempBytes_, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
     if (maxTris >= kMergeMin) cub::DeviceMergeSort::StableSortPairs(nullptr, mb, codesB_, clusters_, (int)std::min(maxTris, kMergeMax), Less());
     cubTempBytes_ = std::max(cubTempBytes_, mb);
-    // Arrays that are never needed at the same time share memory:
+    // One allocation: the tree's room (capUnits_ units), then the binary tree. Arrays that are never needed at the same time share memory:
+    //   the sorted codes, the cluster lists and parents are done after step 3, before the collapse writes the tree: they lie where the tree goes
+    //   (OptiX fast build does the same with its keys). FPLOC needs its sorted IDs in the collapse, so there these arrays are separate;
     //   the binary tree (merges only, written from step 3 on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that,
-    //   and one box per output unit in refits;
-    //   the sorted codes, the cluster lists and parents (done after step 3) hold the collapse's info, and refit's two lists.
+    //   and in refits one box per output unit, then the list of complets to start from.
     // FPLOC: the tree and its counts also hold the leaves (at most n), which have codes and cluster lists of their own; the sorted IDs stay until the collapse.
     const size_t early = (n * 20 + 255) / 256 * 256, perTri = opt_.packFirst ? 2 : 1;
-    HCK(cudaMalloc(&nodes_, std::max(std::max<size_t>(perTri * n, capUnits_) * sizeof(Node), early + cubTempBytes_)));
+    const size_t treeRoom = opt_.packFirst ? bvhBytes() : std::max(bvhBytes(), (3 * n * 4 + 127) / 128 * 128);
+    HCK(cudaMalloc(&out_, treeRoom + std::max(std::max<size_t>(perTri * n * sizeof(Node), capUnits_ * (sizeof(Node) + 4)), early + cubTempBytes_)));
+    nodes_ = static_cast<char*>(out_) + treeRoom;
     cen_ = static_cast<float*>(nodes_);
     codesA_ = reinterpret_cast<uint32_t*>(cen_ + 3 * n);
     ids_ = codesA_ + n;
     cubTemp_ = static_cast<char*>(nodes_) + early;
-    HCK(cudaMalloc((void**)&codesB_, (opt_.packFirst ? 5 * n + grid(maxTris) : 3 * n) * 4));
+    starts_ = reinterpret_cast<uint32_t*>(static_cast<Node*>(nodes_) + capUnits_);
+    HCK(cudaMalloc((void**)&info_, (opt_.packFirst ? std::max<size_t>(5 * n + grid(maxTris), capUnits_) : capUnits_) * 4));
+    codesB_ = opt_.packFirst ? info_ : static_cast<uint32_t*>(out_);
     parent_ = codesB_ + (opt_.packFirst ? n : 2 * n);
     clusters_ = codesB_ + (opt_.packFirst ? 4 * n : n);
     rangeLists_ = codesB_ + 2 * n;   // (these three: FPLOC only)
     rangeCodes_ = codesB_ + 3 * n;
     rangeStatus_ = codesB_ + 5 * n;
-    info_ = codesB_;                // up to 2 n + 1 entries
-    starts_ = info_ + 2 * n + 1;    // refit: at most n - 1 complets
-    HCK(cudaMalloc((void**)&cnt_, perTri * n * 4));  // (QPLOC: merges only, a leaf's count is 1)
+    if (opt_.packFirst) HCK(cudaMalloc((void**)&cnt_, 2 * n * 4));  // (QPLOC: the merges carry their counts, packCount)
     HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris) * 8ull));
     // the collapse kernel is persistent: one wave of blocks
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseFor(false, opt_.packFirst), kBlock, 0));
@@ -90,7 +92,7 @@ QplocBuilder::QplocBuilder(uint32_t maxTris, const QplocOptions& options) : opt_
 }
 
 QplocBuilder::~QplocBuilder() {
-    for (void* p : {out_, (void*)codesB_, (void*)slots_, nodes_, (void*)cnt_, (void*)counters_})  // (the other pointers are parts of these)
+    for (void* p : {out_, (void*)info_, (void*)slots_, (void*)cnt_, (void*)counters_})  // (the other pointers are parts of these)
         if (p) cudaFree(p);
 }
 
@@ -99,7 +101,7 @@ void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
     const bool fploc = opt_.packFirst && n > 16;  // else the tree could be a single leaf
     // merges only, numbered from n (a leaf's box comes from its vertices, its count is 1); FPLOC: the leaves, then the merges
     Node* nodes = static_cast<Node*>(nodes_) - (fploc ? 0 : n);
-    uint32_t* cnt = cnt_ - (fploc ? 0 : n);
+    uint32_t* cnt = cnt_;  // FPLOC only
     const bool merge = n >= kMergeMin && n <= kMergeMax;  // this sort works in place: the keys go straight to the output arrays
     uint32_t bits = 12;  // triangle-index width class of the blocks
     while (bits < 28 && ((n - 1) >> bits) != 0) bits += 4;
@@ -157,15 +159,14 @@ void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
 
 void QplocBuilder::refit(const float* dVerts, cudaStream_t st, const uint32_t* dIdx) {
     if (!built_) throw std::runtime_error("QPLOC: refit before build");
-    // build scratch, free by now: boxes in the binary nodes, start list and repack list in the sort's arrays (the repack list replaces info, which only
-    // prepareKernel reads)
+    // build scratch, free by now: boxes and start list in the binary tree's memory, the repack list replaces info (only prepareKernel reads that)
     Node* box = static_cast<Node*>(nodes_);
     uint32_t* out = static_cast<uint32_t*>(out_);
     refitInitKernel<<<1, 1, 0, st>>>(counters_, !prepared_);
     if (!prepared_) prepareKernel<<<refitBlocks_, kBlock, 0, st>>>(out, capUnits_, info_, box, starts_, counters_);
     prepared_ = true;
-    (dIdx ? refitKernel<true> : refitKernel<false>)<<<refitBlocks_, kBlock, 0, st>>>(out, box, starts_, counters_, dVerts, dIdx, codesB_);
-    (dIdx ? repackKernel<true> : repackKernel<false>)<<<repackBlocks_, kBlock, 0, st>>>(out, capUnits_, box, counters_, dVerts, dIdx, codesB_);
+    (dIdx ? refitKernel<true> : refitKernel<false>)<<<refitBlocks_, kBlock, 0, st>>>(out, box, starts_, counters_, dVerts, dIdx, info_);
+    (dIdx ? repackKernel<true> : repackKernel<false>)<<<repackBlocks_, kBlock, 0, st>>>(out, capUnits_, box, counters_, dVerts, dIdx, info_);
     HCK(cudaGetLastError());
     (void)cudaStreamQuery(st);  // submit now, as in build()
 }

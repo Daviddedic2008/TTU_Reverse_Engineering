@@ -408,11 +408,11 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 Node nd;
                 if (!kRanges && x < n) leafBox<kIdx>(v, vix, x, nd.lo, nd.hi); else nd = nodes[x];
                 if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
-                kc = !kRanges && x < n ? 1 : cnt[x];
+                kc = kRanges ? cnt[x] : x < n ? 1 : countOf(nd.left, nd.right);
                 if (kc > kMaxLeaf && (!kRanges || nd.right != kInvalid)) ar = halfArea(nd.lo, nd.hi);
                 else kid |= kLeafBit;
             };
-            const uint2 lr0 = active ? childrenOf(nodes, bin) : make_uint2(0, 0);
+            const uint2 lr0 = active ? childrenOf<!kRanges>(nodes, bin) : make_uint2(0, 0);
             if (active && gl < 2) setKid(gl ? lr0.y : lr0.x);
             numKids = active ? 2 : 0;
             for (int it = 2; it < kWide; ++it) {
@@ -440,7 +440,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 if (!__any_sync(kFull, go)) break;
                 uint32_t left = 0, right = 0;
                 if (go && gl == who) {
-                    const uint2 lr = childrenOf(nodes, kid);
+                    const uint2 lr = childrenOf<!kRanges>(nodes, kid);
                     right = lr.y;
                     left = lr.x;
                 }
@@ -491,7 +491,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         uint32_t lp = 0;  // leaf triangles placed by this complet
         const bool leafKid = active && gl < numKids && (kid & kLeafBit);
         const uint32_t kv = kid & ~kLeafBit;
-        if (leafKid) lp = !kRanges && kv < n ? 1 : cnt[kv];
+        if (leafKid) lp = kc;
         for (int o = 16; o; o >>= 1) lp += __shfl_xor_sync(kFull, lp, o);
         __threadfence();
         if (lane == 0 && lp) atomicAdd(&counters[shard + sDone], lp);
@@ -512,7 +512,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                     ++pc;
                     continue;
                 }
-                const uint2 lr = childrenOf(nodes, x);
+                const uint2 lr = childrenOf<!kRanges>(nodes, x);
                 if (kRanges && lr.y == kInvalid) {
                     const uint32_t m = cnt[x];
 #pragma unroll

@@ -62,6 +62,15 @@ struct Node {
     uint32_t left, right;
 };
 
+// QPLOC's merges carry their triangle count in the top 5 bits of both child IDs (IDs need 27: n < 2^26): the exponent and the first 5 mantissa bits
+// of the count as a float. Exact up to 63 (leaves need it up to kMaxLeaf), above that rounded to within 1.6%, for the order of the children only.
+// (FPLOC: a separate array.)
+constexpr uint32_t kIdMask = 0x07ffffffu, kCountBias = 127u << 5;
+__device__ __forceinline__ uint32_t packCount(uint32_t c) { return ((__float_as_uint((float)c) + (1u << 17)) >> 18) - kCountBias; }
+__device__ __forceinline__ uint32_t countOf(uint32_t left, uint32_t right) {
+    return (uint32_t)__uint_as_float(((left >> 27 | right >> 27 << 5) + kCountBias) << 18);
+}
+
 __device__ __forceinline__ uint32_t orderedBits(float f) {
     const uint32_t u = __float_as_uint(f);
     return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
@@ -80,8 +89,10 @@ __device__ __forceinline__ uint32_t spread10(uint32_t v) {  // 10 bits -> every 
     v = (v * 0x00000005u) & 0x49249249u;
     return v;
 }
+template <bool kCounts>  // the IDs carry a count (packCount)
 __device__ __forceinline__ uint2 childrenOf(const Node* nodes, uint32_t v) {  // (left, right)
-    return *reinterpret_cast<const uint2*>(reinterpret_cast<const char*>(nodes + v) + 24);
+    const uint2 c = *reinterpret_cast<const uint2*>(reinterpret_cast<const char*>(nodes + v) + 24);
+    return kCounts ? make_uint2(c.x & kIdMask, c.y & kIdMask) : c;
 }
 __device__ __forceinline__ void storeNode(Node* nodes, uint32_t i, const float lo[3], const float hi[3], uint32_t left) {
     float4* dst = reinterpret_cast<float4*>(nodes + i);

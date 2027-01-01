@@ -71,8 +71,17 @@ fastest way to run it and what `bench --qploc` uses (`--flat`: plain triangles):
 vertex IDs, not positions. Build 4-5% faster than flat.
 
 **Refit** (`refit(verts, stream, idx)`, `kernels/refit.cuh`): same triangles, moved vertices, same tree.
-Blocks that no longer fit are repacked. About 5% slower than OptiX fast build's refit on the dragon once
-settled; the first moving frame is about 1.5x.
+Blocks that no longer fit are repacked. Once settled it is 2 to 4% faster than OptiX fast build's refit; the first
+moving frame is 17 to 36% slower. RTX 4050 Laptop, average of 4 movements (bend, rotate, twist, translate):
+
+| Scene | Refit | OptiX refit | First refit | OptiX first refit |
+|---|---|---|---|---|
+| Dragon | 0.54 ms | 0.55 ms | 0.63 ms | 0.54 ms |
+| Bistro | 1.70 ms | 1.74 ms | 2.14 ms | 1.73 ms |
+| Power Plant | 5.78 ms | 6.00 ms | 8.15 ms | 6.00 ms |
+
+Rebuild when triangles move apart from their neighbours: refitted trees then trace many times slower, and a few rays per
+million may never finish (`refit_test`'s "explode 1%" case fails now and then for this reason).
 
 **Names.** QPLOC is our builder. H-PLOC is the published method its binary tree step uses. The default `QplocOptions` (no preset) are
 plain H-PLOC, kept for comparison; `bench` without `--qploc` and the live demos use them.
@@ -89,8 +98,16 @@ input, no compaction; build times from separate runs, Dec 2026):
 | San Miguel | 9.98 M | -52% | -7.3% | -59% |
 | Power Plant | 12.76 M | -55% | -8.0% | -62% |
 
-**Memory.** QPLOC's working memory is about 49 bytes per triangle (FPLOC: 93). The output buffer comes on top:
-`outputBytesPerTri` (the benchmark uses 54, as OptiX reserves; the default is the worst case, 256). The trees use 20 to 27.
+**Memory.** QPLOC's working memory is about 35 bytes per triangle (FPLOC: 93). The output buffer comes on top:
+`outputBytesPerTri` (the default is the worst case, 256). The trees use 20 to 27.
+
+| `outputBytesPerTri` | QPLOC in total | Use it for |
+|---|---|---|
+| 30 | 64 bytes per triangle (OptiX fast build: 62) | builds only: all 10 test scenes fit |
+| 54 | 89 bytes per triangle | trees that are refitted (repacked blocks need spare room); what the benchmark uses, as OptiX reserves |
+
+The sorted codes, cluster lists and parents lie where the finished tree goes, and the binary tree behind it in the same allocation.
+The binary tree's merges keep their triangle counts in spare bits of the child IDs. If the output does not fit, `overflowed()` is set.
 
 FPLOC (`QplocOptions::fploc()`, `--fploc`): cuts the leaves from the Morton order first, then builds the tree over them
 (`kernels/fploc.cuh`). Neighbouring ranges of sorted triangles join while they still fit one triangle block; a range keeps one vertex and the
