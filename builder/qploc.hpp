@@ -7,6 +7,8 @@
 //                              that runs PLOC (radius 8) on any Morton range over 16 clusters
 //   4. collapse  collapse.cuh  binary tree -> 12-wide nodes, opening the child with the largest area + overlap with the
 //                              others, and the leaves' triangles packed into blocks, in one persistent kernel
+// FPLOC (fast PLOC), the second builder: fploc.cuh cuts the leaves from the Morton order first, each as big as one triangle block allows, and
+// step 3 builds the tree over them. Faster builds, slower rays.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +17,7 @@ namespace ttu {
 
 class QplocBuilder {
 public:
-    explicit QplocBuilder(uint32_t maxTris);  // allocates everything up front
+    explicit QplocBuilder(uint32_t maxTris, bool fploc = false);  // allocates everything up front
     ~QplocBuilder();
     QplocBuilder(const QplocBuilder&) = delete;
     QplocBuilder& operator=(const QplocBuilder&) = delete;
@@ -35,18 +37,20 @@ public:
 private:
     uint32_t counter(int i) const;
 
+    bool fploc_;
     uint32_t maxTris_, capUnits_ = 0;
     void* out_ = nullptr;
     uint32_t *codesA_ = nullptr, *codesB_ = nullptr, *ids_ = nullptr;  // sort: Morton codes, triangle IDs
     float* cen_ = nullptr;          // centroids (setup)
     uint64_t* slots_ = nullptr;     // collapse work slots
     uint32_t* info_ = nullptr;      // per complet: parent | slot in parent << 28
-    void* nodes_ = nullptr;         // binary nodes, merges only (a leaf is its triangle); before step 3: centroids, unsorted codes and IDs, sort scratch
+    void* nodes_ = nullptr;         // binary nodes, merges only (a leaf is its triangle; FPLOC: leaves, then merges); before step 3: centroids, unsorted codes and IDs, sort scratch
     uint32_t *cnt_ = nullptr, *clusters_ = nullptr, *parent_ = nullptr;
     uint32_t* counters_ = nullptr;
     void* cubTemp_ = nullptr;
     size_t cubTempBytes_ = 0;
     int collapseBlocks_ = 0;
+    uint32_t *rangeLists_ = nullptr, *rangeCodes_ = nullptr, *rangeStatus_ = nullptr;  // FPLOC: the leaves' cluster lists and Morton codes, and their numbering
     int shards_ = 1;         // split counters: their number grows with the card (common.cuh)
 };
 

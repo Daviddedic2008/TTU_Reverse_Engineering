@@ -1,9 +1,9 @@
 // The benchmark: QPLOC against OptiX fast build. Build times, then ray tracing times of both trees on the RT core.
 //
-//   bench <scene.bin> <views file> <seed> [rays=1048576] [--order BP | PB]
+//   bench <scene.bin> <views file> <seed> [rays=1048576] [--order BP | PB] [--fploc]
 //
 // Scene: float32, 9 per triangle. Views: one camera per line, "name eye(3) forward(3) up(3) fovY". Per camera, one batch of about 1M rays of each of 7 kinds
-// (camera, ambient occlusion, shadow 1-2, bounce 1-3), new rays for every seed. --order: which builder goes first (B OptiX, P QPLOC).
+// (camera, ambient occlusion, shadow 1-2, bounce 1-3), new rays for every seed. --order: which builder goes first (B OptiX, P QPLOC). --fploc: FPLOC instead of QPLOC.
 // Both trees are traced by the same kernel (eoss-cut/ttu_trace_status.cubin, raw RT-core instructions), so trace times compare trees, not OptiX's pipeline.
 // Builds: median of 10 after a warm-up, the L2 cache flushed before each. "differ": rays whose hit or distance differs from OptiX's tree.
 // Tree dumps for sah.cpp: BENCH_DUMP=prefix.
@@ -273,17 +273,20 @@ static void dumpTree(const char* tree, CUdeviceptr p, size_t bytes) {
 }
 
 int main(int argc, char** argv) {
-    if (argc < 4) { fprintf(stderr, "usage: bench <scene.bin> <views file> <seed> [rays] [--order BP | PB]\n"); return 1; }
+    if (argc < 4) { fprintf(stderr, "usage: bench <scene.bin> <views file> <seed> [rays] [--order BP | PB] [--fploc]\n"); return 1; }
     const std::string sceneName = argv[1];
     const std::vector<View> views = loadViews(argv[2]);
     const int suite = atoi(argv[3]);
     int nrays = 1 << 20;
     std::string order = "BP";
+    bool fploc = false;
     for (int a = 4; a < argc; ++a) {
         if (std::string(argv[a]) == "--order" && a + 1 < argc) order = argv[++a];
+        else if (std::string(argv[a]) == "--fploc") fploc = true;
         else nrays = atoi(argv[a]);
     }
     if (order != "BP" && order != "PB") { fprintf(stderr, "--order: BP or PB\n"); return 1; }
+    const char* ourName = fploc ? "fploc" : "qploc";
     const std::vector<float> verts = loadScene(sceneName);
     const uint32_t n = (uint32_t)(verts.size() / 9);
     printf("scene %s: %u triangles, %d rays per set\n", sceneName.c_str(), n, nrays);
@@ -347,7 +350,7 @@ int main(int argc, char** argv) {
     // Warm-up before anything is timed: each builder once on a slice of the scene (first-call setup would otherwise land on whichever builder runs first).
     for (char c : order) {
         const uint32_t ns = std::min<uint32_t>(n, 1u << 16);
-        if (c == 'P') { ttu::QplocBuilder w(ns); w.build(dVu, ns, dIdx); CK(cudaDeviceSynchronize()); continue; }
+        if (c == 'P') { ttu::QplocBuilder w(ns, fploc); w.build(dVu, ns, dIdx); CK(cudaDeviceSynchronize()); continue; }
         OptixBuildInput part = bi;
         part.triangleArray.numIndexTriplets = ns;
         OptixAccelBufferSizes bs{};
@@ -365,19 +368,19 @@ int main(int argc, char** argv) {
     // Each builder is warmed up on the full scene, then timed (timeBuild also drops its own first build).
     for (char c : order) {
         if (c == 'P') {
-            auto hb = std::make_unique<ttu::QplocBuilder>(n);
+            auto hb = std::make_unique<ttu::QplocBuilder>(n, fploc);
             hb->build(dVu, n, dIdx);
             memMark();
             const float ms = timeBuild(tm, [&] { hb->build(dVu, n, dIdx); });
-            if (hb->overflowed()) { fprintf(stderr, "qploc: output buffer too small\n"); return 3; }
+            if (hb->overflowed()) { fprintf(stderr, "%s: output buffer too small\n", ourName); return 3; }
             const size_t bytes = hb->usedBytes();
             snprintf(note, sizeof note, "%u complets, %u blocks, %.1f MB", hb->completCount(), hb->blockCount(), bytes / 1048576.0);
             CUdeviceptr tree;  // the builder also holds its working buffers: copy the tree out (all offsets are relative) and free it
             CK(cudaMalloc((void**)&tree, bytes));
             CK(cudaMemcpy((void*)tree, hb->bvh(), bytes, cudaMemcpyDeviceToDevice));
             hb.reset();
-            dumpTree("qploc", tree, bytes);
-            trees.push_back({"qploc", tree, ms, note});
+            dumpTree(ourName, tree, bytes);
+            trees.push_back({ourName, tree, ms, note});
             continue;
         }
         // Three OptiX times: the build with ALLOW_COMPACTION, that build + size readback + compaction, and the plain build. The plain one is the main comparison.
@@ -458,7 +461,7 @@ int main(int argc, char** argv) {
     const int cap = nrays, target = (int)(0.9565 * nrays), maxPass = 256;
     int batch = suite;
     size_t ref = 0, ours = 0;  // the uncompacted fast-build tree stands for both of OptiX's (same speed)
-    for (size_t b = 0; b < trees.size(); ++b) { if (trees[b].name == "optix_uncompacted") ref = b; if (trees[b].name == "qploc") ours = b; }
+    for (size_t b = 0; b < trees.size(); ++b) { if (trees[b].name == "optix_uncompacted") ref = b; if (trees[b].name == ourName) ours = b; }
     const std::vector<size_t> T = {ref, ours};  // which one goes first swaps with every batch and every seed
     float3 Ls[4] = {make_float3(0.35f, 1.0f, 0.25f), make_float3(-0.6f, 0.8f, 0.4f), make_float3(0.7f, 0.45f, -0.6f), make_float3(-0.5f, 0.3f, -0.8f)};
     for (float3& q : Ls) { const float l = 1 / std::sqrt(q.x * q.x + q.y * q.y + q.z * q.z); q = make_float3(q.x * l, q.y * l, q.z * l); }

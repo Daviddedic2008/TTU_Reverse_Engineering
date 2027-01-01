@@ -4,9 +4,10 @@
 |---|---|---|
 | `run.py` | runs the benchmark, prints the table | `qploc/sweep_logs/suite.py`: same runs, order, seeds and ray counts |
 | `bench.cu` | one run: builds, then rays | `qploc/bench/bench.cu`, only its `--qploc --suite` path |
-| `builder/qploc.*` | builder, host side | `qploc/qploc_builder.*`, only QPLOC with indexed input |
+| `builder/qploc.*` | builder, host side | `qploc/qploc_builder.*`, only indexed input |
 | `builder/setup.cuh` | bounds, Morton codes | indexed input only |
-| `builder/binary_tree.cuh` | binary tree | unchanged |
+| `builder/binary_tree.cuh` | binary tree | indexed input only |
+| `builder/fploc.cuh` | FPLOC's leaves (`--fploc`) | indexed input only |
 | `builder/collapse.cuh` | 12-wide nodes, triangle blocks | indexed input only |
 | `builder/common.cuh` | constants, counters | unused ones removed |
 | `builder/blas.hpp` | the RT core's memory format | `rt_format/blas.hpp` without the CPU packer |
@@ -27,7 +28,13 @@ In `qploc.cu` and `binary_tree.cuh`:
 
 - **Merge sort for small scenes**, from 4,865 to 80,000 triangles. Same order, so the same tree. The 5 scenes are all larger.
 - **Less memory.** The binary tree stores merges only (a triangle's box comes from its vertices), arrays that are never needed together share memory, and the
-  output buffer is 54 bytes per triangle, as OptiX fast build reserves. Same trees. Power Plant: 1.26 GB in total instead of 2.74.
+  output buffer is 54 bytes per triangle, as OptiX fast build reserves. The sorted codes and cluster lists lie where the finished tree goes, and the merges keep
+  their triangle counts in spare bits of the child IDs. Same trees. Power Plant: about 1.13 GB in total instead of 2.74.
+
+In `fploc.cuh`:
+
+- **FPLOC**, a second builder (`run.py --fploc`). Neighbouring ranges of sorted triangles join while they still fit one triangle block, and the tree is built over
+  these leaves. On the RTX 4050 Laptop (dragon, bistro, powerplant): builds 18 to 21% faster than QPLOC, rays 1.5 to 13% slower. It needs more memory.
 
 On the RTX 4050 Laptop (these 5 scenes, 3 rounds each): the leaf changes make rays 4.3% faster on average, builds 0.8% slower and trees 1.9% bigger; the memory changes
 make builds 4.4% faster. Against OptiX fast build, the lead in ray time went from 3.4% to 7.6%.
@@ -47,7 +54,7 @@ These checks were made before those changes, with the same builder on both sides
 
 ## Left out
 
-- Other builders: plain H-PLOC, FPLOC, APLOC, the CPU builder, refit, and experiments. Flat triangle input.
+- Other builders: plain H-PLOC, APLOC, the CPU builder, refit, and experiments. Flat triangle input.
 - Other benchmark modes: flythroughs, path tracer, OptiX fast trace, OptiX pipelines, fan rays. Stage timers.
 - The other 5 scenes, reports, papers, demos, profiling scripts, OptiX dumps and most of EOSS.
 

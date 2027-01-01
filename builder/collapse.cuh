@@ -11,19 +11,19 @@ namespace ttu::qploc {
 //            slot << 28, w6 parent offset, w7 child-group offset, w8-31 child records (2 words each)
 //
 // One 16-lane group per complet, two per warp. A complet's triangle stream (its leaves' triangles
-// in slot order, <= kMaxStream) is a list of triangle IDs in shared memory, each triangle's
+// in slot order, <= kMaxStream<kRanges>) is a list of triangle IDs in shared memory, each triangle's
 // vertices loaded from L1 as the packing reaches it, one triangle
 // per lane. Packing is greedy, but never cuts a leaf that fits one block; each closed block is assembled in shared memory, then one atomic claims the
 // complet's run of blocks and the group copies them out with coalesced stores.
 constexpr int kGroup = 16;
 constexpr int kGroupsPerBlock = kBlock / kGroup;
 constexpr int kStage = 8;  // blocks per complet staged in shared memory (typical: 2)
-constexpr int kSlots = (kMaxStream + kGroup - 1) / kGroup;  // stream positions per lane
+template <bool kRanges> constexpr int kMaxStream = kWide * (kRanges ? kMaxRange : (int)kMaxLeaf);  // triangles in one complet's leaves
 constexpr uint32_t kLeafStart = 1u << 31;  // in the triangle stream: the first triangle of a leaf
 constexpr int kStack = kMaxLeaf < 2 ? 2 : kMaxLeaf;          // leaf walk: pending subtrees
 
 // Block starts in a complet's stream: one bit per position, in kWords 64-bit words.
-constexpr int kWords = (kMaxStream + 63) / 64;
+template <int kWords>
 struct Starts {
     uint64_t w[kWords];
     __device__ void clear() {
@@ -245,14 +245,16 @@ struct WindowPacker {
 // reference placed knows none can arrive and stops.
 // 7 blocks per SM (<= 72 registers, a small spill): more warps hide the scattered vertex and node loads;
 // measured collapse -9% Bistro, -14% Power Plant, -13% dragon against the uncapped 91 registers (5 blocks).
+template <bool kRanges>  // the tree's leaves are ranges of `ids`, the sorted triangles (FPLOC)
 __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restrict__ nodes, const uint32_t* __restrict__ cnt,
                                                      uint64_t* slots, uint32_t* info,
                                                      const float* __restrict__ v, uint32_t cls, uint32_t* counters,
                                                      uint32_t* out, uint32_t capUnits, uint32_t n,
                                                      float ovW,    // > 0: open by area + ovW x overlap with the other children
                                                      const uint32_t* __restrict__ vix,  // 3 vertex indices per triangle into v
-                                                     uint32_t shards) {
-    __shared__ uint32_t sPrim[kGroupsPerBlock][kMaxStream];
+                                                     uint32_t shards, const uint32_t* __restrict__ ids) {
+    constexpr int kSlots = (kMaxStream<kRanges> + kGroup - 1) / kGroup;  // stream positions per lane
+    __shared__ uint32_t sPrim[kGroupsPerBlock][kMaxStream<kRanges>];
     __shared__ uint32_t sW[kGroupsPerBlock][32];
     __shared__ uint32_t sBlk[kGroupsPerBlock][kStage][32];
     const uint32_t lane = threadIdx.x & 31, gl = lane & 15, grp = threadIdx.x >> 4;
@@ -316,13 +318,13 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 kid = x;
                 ar = -1.0f;
                 Node nd;
-                if (x < n) leafBox(v, vix, x, nd.lo, nd.hi); else nd = nodes[x];
+                if (!kRanges && x < n) leafBox(v, vix, x, nd.lo, nd.hi); else nd = nodes[x];
                 if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
-                kc = x < n ? 1 : cnt[x];
-                if (kc > kMaxLeaf) ar = halfArea(nd.lo, nd.hi);
+                kc = kRanges ? cnt[x] : x < n ? 1 : countOf(nd.left, nd.right);
+                if (kc > kMaxLeaf && (!kRanges || nd.right != kInvalid)) ar = halfArea(nd.lo, nd.hi);
                 else kid |= kLeafBit;
             };
-            const uint2 lr0 = active ? childrenOf(nodes, bin) : make_uint2(0, 0);
+            const uint2 lr0 = active ? childrenOf<!kRanges>(nodes, bin) : make_uint2(0, 0);
             if (active && gl < 2) setKid(gl ? lr0.y : lr0.x);
             numKids = active ? 2 : 0;
             for (int it = 2; it < kWide; ++it) {
@@ -350,7 +352,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 if (!__any_sync(kFull, go)) break;
                 uint32_t left = 0, right = 0;
                 if (go && gl == who) {
-                    const uint2 lr = childrenOf(nodes, kid);
+                    const uint2 lr = childrenOf<!kRanges>(nodes, kid);
                     right = lr.y;
                     left = lr.x;
                 }
@@ -401,13 +403,13 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         uint32_t lp = 0;  // leaf triangles placed by this complet
         const bool leafKid = active && gl < numKids && (kid & kLeafBit);
         const uint32_t kv = kid & ~kLeafBit;
-        if (leafKid) lp = kv < n ? 1 : cnt[kv];
+        if (leafKid) lp = kc;
         for (int o = 16; o; o >>= 1) lp += __shfl_xor_sync(kFull, lp, o);
         __threadfence();
         if (lane == 0 && lp) atomicAdd(&counters[shard + sDone], lp);
 
-        // ---- encode. Leaf triangles of my slot, in order (<= kMaxLeaf: a register stack and list).
-        uint32_t p[kMaxLeaf] = {}, pc = 0;
+        // ---- encode. Leaf triangles of my slot, in order (<= kMaxLeaf: a register stack and list). kRanges: p holds first position | triangles - 1 << 26.
+        uint32_t p[kMaxLeaf] = {}, pc = 0, np = 0;
         if (leafKid) {
             uint32_t st[kStack] = {kv};
             int sp = 1;
@@ -416,16 +418,23 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
 #pragma unroll
                 for (int k = 0; k + 1 < kStack; ++k) st[k] = st[k + 1];
                 --sp;
-                if (x < n) {
+                if (!kRanges && x < n) {
 #pragma unroll
                     for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc == (uint32_t)k) p[k] = x;
                     ++pc;
                     continue;
                 }
-                const uint2 lr = childrenOf(nodes, x);
+                const uint2 lr = childrenOf<!kRanges>(nodes, x);
+                if (kRanges && lr.y == kInvalid) {
+                    const uint32_t m = cnt[x];
+#pragma unroll
+                    for (int k = 0; k < (int)kMaxLeaf; ++k) if (np == (uint32_t)k) p[k] = lr.x | (m - 1) << 26;
+                    ++np; pc += m;
+                    continue;
+                }
                 // prefetch both children: the walk then waits about once per level, not once per node (collapse -2%)
-                if (lr.x >= n) asm volatile("prefetch.global.L1 [%0];" ::"l"(nodes + lr.x));
-                if (lr.y >= n) asm volatile("prefetch.global.L1 [%0];" ::"l"(nodes + lr.y));
+                if (kRanges || lr.x >= n) asm volatile("prefetch.global.L1 [%0];" ::"l"(nodes + lr.x));
+                if (kRanges || lr.y >= n) asm volatile("prefetch.global.L1 [%0];" ::"l"(nodes + lr.y));
 #pragma unroll
                 for (int k = kStack - 1; k >= 2; --k) st[k] = st[k - 2];
                 st[1] = lr.y; st[0] = lr.x; sp += 2;  // push right, then left
@@ -438,8 +447,14 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         }
         const uint32_t off = incl - pc;            // my leaf's first stream position
         const uint32_t T = gShfl(incl, kGroup - 1);  // triangles in the stream
+        if constexpr (kRanges) {
 #pragma unroll
-        for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k] | (k == 0 ? kLeafStart : 0);
+            for (int k = 0, at = off; k < (int)kMaxLeaf; ++k)
+                if (np > (uint32_t)k) for (uint32_t r = 0, m = (p[k] >> 26) + 1; r < m; ++r, ++at) P[at] = __ldg(ids + (p[k] & 0x3ffffffu) + r) | (at == (int)off ? kLeafStart : 0);
+        } else {
+#pragma unroll
+            for (int k = 0; k < (int)kMaxLeaf; ++k) if (pc > (uint32_t)k) P[off + k] = p[k] | (k == 0 ? kLeafStart : 0);
+        }
         __syncwarp();
         for (int s = 0; s < kSlots; ++s) {  // warm L1 with my triangles; the packing loop loads them
             const uint32_t t = gl + kGroup * s;
@@ -452,7 +467,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
             }
         }
         // Packing, a block at a time (WindowPacker).
-        Starts starts;
+        Starts<(kMaxStream<kRanges> + 63) / 64> starts;
         starts.clear();
         uint32_t tail = 0, numBlocks = 0, first = 0;
         bool overflow = false, fitsOut = false;  // overflow: more blocks than the staging holds; pass 1 packs those from `tail` on
@@ -515,7 +530,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 uint32_t r0 = 0, r1 = kEmptySlotZlo;
                 if (gl < numKids) {
                     Node ch;
-                    if (kv < n) leafBox(v, vix, kv, ch.lo, ch.hi); else ch = nodes[kv];
+                    if (!kRanges && kv < n) leafBox(v, vix, kv, ch.lo, ch.hi); else ch = nodes[kv];
                     uint32_t q[6];
                     for (int a = 0; a < 3; ++a) {
                         if (!ex[a]) { q[2 * a] = 0; q[2 * a + 1] = 255; continue; }

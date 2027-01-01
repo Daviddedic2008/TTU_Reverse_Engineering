@@ -31,11 +31,11 @@ constexpr int kTreeBlock = 32;
 __host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
 constexpr uint32_t kLeafBit = 0x80000000u;
 constexpr uint32_t kBlockUnit = 0xfffffffeu;  // info[] of a triangle block (a complet's: parent | slot << 28, root kInvalid)
-constexpr int kMaxStream = kWide * kMaxLeaf;  // triangles in one complet's leaves
+constexpr int kMaxRange = 16;        // FPLOC: triangles in one leaf
 
 // Counter slots in counters_. cAlloc: 128-byte units handed out (complets
 // and blocks, root complet = unit 0). The busy ones each have a 128-byte line of their own: one line takes 1.7 billion atomics/s on the RTX 4050.
-enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cTicket = 160, cOverflow = 224, cShards = 256 };
+enum { cBounds = 0, cNodes = 32, cAlloc = 64, cSlots = 96, cTicket = 160, cOverflow = 224, cRanges, cShards = 256 };  // cRanges: FPLOC's leaves
 // QPLOC's busiest counters are split, one 128-byte line per kBlocksPerShard running collapse blocks from cShards on: one on the RTX 4050 (140 blocks), more on bigger cards.
 // sDone: triangles in finished leaves; sBlocks: blocks written. Only the sum over the shards counts. They only grow, so a sum read while others still add is
 // never too high, and sDone's sum reaches n only when every shard has its final value. (Node numbers from one range per SM: binary tree stage +7% to +33%.)
@@ -55,6 +55,15 @@ struct Node {
     uint32_t left, right;
 };
 
+// QPLOC's merges carry their triangle count in the top 5 bits of both child IDs (IDs need 27: n < 2^26): the exponent and the first 5 mantissa bits
+// of the count as a float. Exact up to 63 (leaves need it up to kMaxLeaf), above that rounded to within 1.6%, for the order of the children only.
+// (FPLOC: a separate array.)
+constexpr uint32_t kIdMask = 0x07ffffffu, kCountBias = 127u << 5;
+__device__ __forceinline__ uint32_t packCount(uint32_t c) { return ((__float_as_uint((float)c) + (1u << 17)) >> 18) - kCountBias; }
+__device__ __forceinline__ uint32_t countOf(uint32_t left, uint32_t right) {
+    return (uint32_t)__uint_as_float(((left >> 27 | right >> 27 << 5) + kCountBias) << 18);
+}
+
 __device__ __forceinline__ uint32_t orderedBits(float f) {
     const uint32_t u = __float_as_uint(f);
     return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
@@ -73,8 +82,10 @@ __device__ __forceinline__ uint32_t spread10(uint32_t v) {  // 10 bits -> every 
     v = (v * 0x00000005u) & 0x49249249u;
     return v;
 }
+template <bool kCounts>  // the IDs carry a count (packCount)
 __device__ __forceinline__ uint2 childrenOf(const Node* nodes, uint32_t v) {  // (left, right)
-    return *reinterpret_cast<const uint2*>(reinterpret_cast<const char*>(nodes + v) + 24);
+    const uint2 c = *reinterpret_cast<const uint2*>(reinterpret_cast<const char*>(nodes + v) + 24);
+    return kCounts ? make_uint2(c.x & kIdMask, c.y & kIdMask) : c;
 }
 __device__ __forceinline__ void storeNode(Node* nodes, uint32_t i, const float lo[3], const float hi[3], uint32_t left) {
     float4* dst = reinterpret_cast<float4*>(nodes + i);
@@ -87,7 +98,7 @@ __device__ __forceinline__ void triBox(const float* t, float lo[3], float hi[3])
         hi[a] = fmaxf(t[a], fmaxf(t[3 + a], t[6 + a]));
     }
 }
-// Box of a triangle from its vertices: the binary tree stores merges only.
+// Box of a triangle from its vertices: QPLOC's binary tree stores merges only.
 __device__ __forceinline__ void leafBox(const float* __restrict__ v, const uint32_t* __restrict__ vix, uint32_t i, float lo[3], float hi[3]) {
     uint32_t j[3];
     float t[9];

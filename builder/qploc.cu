@@ -12,6 +12,7 @@
 
 #include "collapse.cuh"
 #include "binary_tree.cuh"
+#include "fploc.cuh"
 #include "setup.cuh"
 
 #define HCK(x) do { cudaError_t e_ = (x); if (e_ != cudaSuccess) { \
@@ -28,49 +29,56 @@ constexpr float kOverlapWeight = 1.0f;  // collapse: open the child with the lar
 constexpr uint32_t kMergeMin = 4865, kMergeMax = 80000;
 struct Less { __host__ __device__ bool operator()(uint32_t a, uint32_t b) const { return a < b; } };
 
-QplocBuilder::QplocBuilder(uint32_t maxTris) : maxTris_(maxTris) {
+QplocBuilder::QplocBuilder(uint32_t maxTris, bool fploc) : fploc_(fploc), maxTris_(maxTris) {
     if (maxTris < 2 || maxTris >= (1u << 26)) throw std::runtime_error("QPLOC: 2 <= n < 2^26");
     const size_t n = maxTris;
     capUnits_ = (uint32_t)std::min<double>(2 * maxTris + 1, std::ceil(54.0 * maxTris / 128.0) + 64);  // 128-byte units: 54 bytes per triangle, as OptiX fast build
     int dev = 0, sms = 0, perSm = 0;
     HCK(cudaGetDevice(&dev));
     HCK(cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev));
-    HCK(cudaMalloc(&out_, (size_t)capUnits_ * 128));
     // Sort scratch: radix for all of it, merge for the small scenes.
     size_t mb = 0;
     cub::DeviceRadixSort::SortPairs(nullptr, cubTempBytes_, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
     if (maxTris >= kMergeMin) cub::DeviceMergeSort::StableSortPairs(nullptr, mb, codesB_, clusters_, (int)std::min(maxTris, kMergeMax), Less());
     cubTempBytes_ = std::max(cubTempBytes_, mb);
-    // Arrays that are never needed at the same time share memory:
-    //   the binary tree (merges only, written from step 3 on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that;
-    //   the sorted codes, the cluster lists and parents (done after step 3) hold the collapse's info.
-    const size_t early = (n * 20 + 255) / 256 * 256;
-    HCK(cudaMalloc(&nodes_, std::max(n * sizeof(Node), early + cubTempBytes_)));
+    // One allocation: the tree's room (capUnits_ units), then the binary tree. Arrays that are never needed at the same time share memory:
+    //   the sorted codes, the cluster lists and parents are done after step 3, before the collapse writes the tree: they lie where the tree goes
+    //   (OptiX fast build does the same with its keys). FPLOC needs its sorted IDs in the collapse, so there these arrays are separate;
+    //   the binary tree (merges only, written from step 3 on) holds the centroids, unsorted codes and IDs, and the sort's scratch before that.
+    // FPLOC: the tree and its counts also hold the leaves (at most n), which have codes and cluster lists of their own.
+    const size_t early = (n * 20 + 255) / 256 * 256, perTri = fploc_ ? 2 : 1;
+    const size_t treeRoom = std::max((size_t)capUnits_ * 128, (3 * n * 4 + 127) / 128 * 128);
+    HCK(cudaMalloc(&out_, treeRoom + std::max(perTri * n * sizeof(Node), early + cubTempBytes_)));
+    nodes_ = static_cast<char*>(out_) + treeRoom;
     cen_ = static_cast<float*>(nodes_);
     codesA_ = reinterpret_cast<uint32_t*>(cen_ + 3 * n);
     ids_ = codesA_ + n;
     cubTemp_ = reinterpret_cast<char*>(cen_) + early;
-    HCK(cudaMalloc((void**)&codesB_, 3 * n * 4));
-    clusters_ = codesB_ + n;
-    parent_ = clusters_ + n;
-    info_ = codesB_;  // up to 2 n + 1 entries
-    HCK(cudaMalloc((void**)&cnt_, n * 4));  // merges only: a leaf's count is 1
+    HCK(cudaMalloc((void**)&info_, (fploc_ ? std::max<size_t>(5 * n + grid(maxTris), capUnits_) : capUnits_) * 4));
+    codesB_ = fploc_ ? info_ : static_cast<uint32_t*>(out_);
+    parent_ = codesB_ + (fploc_ ? n : 2 * n);
+    clusters_ = codesB_ + (fploc_ ? 4 * n : n);
+    rangeLists_ = codesB_ + 2 * n;   // (these three: FPLOC only)
+    rangeCodes_ = codesB_ + 3 * n;
+    rangeStatus_ = codesB_ + 5 * n;
+    if (fploc_) HCK(cudaMalloc((void**)&cnt_, 2 * n * 4));  // (QPLOC: the merges carry their counts, packCount)
     HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris) * 8ull));
     // the collapse kernel is persistent: one wave of blocks
-    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseKernel, kBlock, 0));
+    HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, fploc_ ? collapseKernel<true> : collapseKernel<false>, kBlock, 0));
     collapseBlocks_ = sms * (perSm > 0 ? perSm : 1);
     shards_ = (collapseBlocks_ + kBlocksPerShard - 1) / kBlocksPerShard;
     HCK(cudaMalloc((void**)&counters_, shardAt(shards_) * 4));
 }
 
 QplocBuilder::~QplocBuilder() {
-    for (void* p : {out_, nodes_, (void*)codesB_, (void*)cnt_, (void*)slots_, (void*)counters_})
+    for (void* p : {out_, (void*)info_, (void*)cnt_, (void*)slots_, (void*)counters_})  // (the other pointers are parts of these)
         if (p) cudaFree(p);
 }
 
 void QplocBuilder::build(const float* verts, uint32_t n, const uint32_t* idx) {
     if (n < 2 || n > maxTris_) throw std::runtime_error("QPLOC: bad triangle count");
-    Node* nodes = static_cast<Node*>(nodes_) - n;  // merges are numbered from n; a leaf's box comes from its vertices
+    const bool fploc = fploc_ && n > 16;  // else the tree could be a single leaf
+    Node* nodes = static_cast<Node*>(nodes_) - (fploc ? 0 : n);  // merges only, numbered from n; a leaf's box comes from its vertices. FPLOC: the leaves, then the merges
     uint32_t bits = 12;  // triangle-index width class of the blocks
     while (bits < 28 && ((n - 1) >> bits) != 0) bits += 4;
     const uint32_t cls = (28 - bits) / 4;
@@ -83,11 +91,19 @@ void QplocBuilder::build(const float* verts, uint32_t n, const uint32_t* idx) {
     // 2. sort (stable: equal codes keep index order; leaves start as the sorted IDs)
     if (merge) cub::DeviceMergeSort::StableSortPairs(cubTemp_, tb, codesB_, clusters_, (int)n, Less());
     else cub::DeviceRadixSort::SortPairs(cubTemp_, tb, codesA_, codesB_, ids_, clusters_, (int)n, 0, kMortonBits);
-    // 3. binary tree
-    binaryTreeKernel<<<(n + kTreeBlock - 1) / kTreeBlock, kTreeBlock>>>(codesB_, nodes, cnt_ - n, clusters_, parent_, counters_, slots_, info_, n, verts, idx);
+    const unsigned treeGrid = (n + kTreeBlock - 1) / kTreeBlock;
+    if (fploc) {
+        // 3. leaves from the Morton order, then the binary tree over them (their number stays on the GPU)
+        HCK(cudaMemsetAsync(rangeStatus_, 0, grid(n) * 4ull));
+        rangeKernel<<<grid(n), kBlock>>>(codesB_, clusters_, nodes, cnt_, rangeLists_, rangeCodes_, rangeStatus_, counters_, n, verts, idx);
+        binaryTreeKernel<true><<<treeGrid, kTreeBlock>>>(rangeCodes_, nodes, cnt_, rangeLists_, parent_, counters_, slots_, info_, n, nullptr, nullptr);
+    } else {
+        // 3. binary tree
+        binaryTreeKernel<false><<<treeGrid, kTreeBlock>>>(codesB_, nodes, nullptr, clusters_, parent_, counters_, slots_, info_, n, verts, idx);
+    }
     // 4. collapse + encode
-    collapseKernel<<<collapseBlocks_, kBlock>>>(nodes, cnt_ - n, slots_, info_, verts, cls, counters_, static_cast<uint32_t*>(out_), capUnits_, n,
-                                                kOverlapWeight, idx, shards_);
+    (fploc ? collapseKernel<true> : collapseKernel<false>)<<<collapseBlocks_, kBlock>>>(nodes, cnt_, slots_, info_, verts, cls, counters_,
+                                                static_cast<uint32_t*>(out_), capUnits_, n, kOverlapWeight, idx, shards_, clusters_);
     HCK(cudaGetLastError());
     (void)cudaStreamQuery(0);  // submit now: Windows otherwise holds the batch back until the next synchronizing call. Does not block.
 }

@@ -12,12 +12,15 @@ Everything that does not fit in the [README](README.md).
 
 The repository is private: `git clone` asks for a GitHub user name and a personal access token (not the password).
 
-`run.py [rounds=6] [scenes=all] [rays=1048576]`. It prints progress with an ETA, then a table; everything is saved in `results/`.
+`run.py [rounds=6] [scenes=all] [rays=1048576] [--fploc]`. It prints progress with an ETA, then a table; everything is saved in `results/`.
 It uses GPU 0. For the second card: `CUDA_VISIBLE_DEVICES=1 python3 run.py`.
 To keep it running after logging out: `nohup python3 run.py > run.out 2>&1 &`, then `tail -f run.out`.
 
 A batch of 1M rays is very short on a big card. `python3 run.py 6 all 8388608` uses 8M-ray batches (needs about 1.5 GB more GPU memory). Results
 with different ray counts should not be compared with each other.
+
+`--fploc` runs FPLOC in place of QPLOC: our second builder, which cuts the leaves from the Morton order first. It builds faster and its rays are slower.
+Example: `python3 run.py 1 dragon --fploc`.
 
 ## Run (Windows)
 
