@@ -75,14 +75,14 @@ __device__ __forceinline__ uint32_t mortonCode(const float c[3], const uint32_t*
 
 // Morton code + index for the sort; also resets the binary tree's parent array and the work slots.
 __global__ void __launch_bounds__(kBlock) keyKernel(const float* __restrict__ cen, uint32_t n, const uint32_t* counters,
-                                                    uint32_t* codes, uint32_t* ids, uint32_t* parent, uint64_t* slots) {
+                                                    uint32_t* codes, uint32_t* ids, uint32_t* parent, uint64_t* slots, uint32_t nSlots) {
     const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
     if (i >= n) return;
     const float c[3] = {cen[3 * (size_t)i], cen[3 * (size_t)i + 1], cen[3 * (size_t)i + 2]};
     codes[i] = mortonCode(c, counters);
     ids[i] = i;
     parent[i] = kInvalid;
-    if (i < maxSlots(n)) slots[i] = kInvalid64;  // only the usable slots (setup -6 to -8%)
+    if (i < nSlots) slots[i] = kInvalid64;  // only the usable slots (setup -6 to -8%)
 }
 
 }  // namespace ttu::qploc

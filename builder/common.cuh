@@ -28,10 +28,13 @@ constexpr int kBlock = 128;
 constexpr int kTreeBlock = 32;
 // Work slots the collapse can use: each slot chain ends in its own complet with > kMaxLeaf triangles
 // (internal children always have more), so at most n / (kMaxLeaf + 1) chains, plus the root's.
-__host__ __device__ constexpr uint32_t maxSlots(uint32_t n) { return n / (kMaxLeaf + 1) + 1; }
+// FPLOC (ranges): a merge that must stay split (kSplitBit) can have as few as 2 triangles, so at most n / 2 chains.
+__host__ __device__ constexpr uint32_t maxSlots(uint32_t n, bool ranges) { return n / (ranges ? 2 : kMaxLeaf + 1) + 1; }
 constexpr uint32_t kLeafBit = 0x80000000u;
 constexpr uint32_t kBlockUnit = 0xfffffffeu;  // info[] of a triangle block (a complet's: parent | slot << 28, root kInvalid)
 constexpr int kMaxRange = 16;        // FPLOC: triangles in one leaf
+constexpr uint32_t kSplitBit = 0x80000000u;  // FPLOC, in cnt: a merge that must not become one leaf (badJoin), or has one below it
+constexpr float kJoinLimit = 1e-3f;  // FPLOC, badJoin: share of the scene's area. 1e-4: Power Plant rays -1 point, Dragon build +10; 1e-5: 39% more complets, slower rays
 
 // Counter slots in counters_. cAlloc: 128-byte units handed out (complets
 // and blocks, root complet = unit 0). The busy ones each have a 128-byte line of their own: one line takes 1.7 billion atomics/s on the RTX 4050.
@@ -74,6 +77,17 @@ __device__ __forceinline__ float fromOrdered(uint32_t u) {
 __device__ __forceinline__ float halfArea(const float lo[3], const float hi[3]) {
     const float dx = hi[0] - lo[0], dy = hi[1] - lo[1], dz = hi[2] - lo[2];
     return dx * dy + dy * dz + dz * dx;
+}
+// FPLOC's join rule: would one leaf of two groups make rays test much more? Work = half area x triangles; the joined box u and groups a (ta triangles), b (tb) against
+// the two apart. The limit is a share of the scene's half area, so only the few worst joins are refused (large triangles next to small ones). Against no rule
+// (Dragon / Bistro / Power Plant): build +4.3 / +2.6 / +2.0%, rays -0.1 / -6.0 / -0.6%.
+__device__ __forceinline__ float sceneHalfArea(const uint32_t* counters) {  // (the box around the centroids)
+    float lo[3], hi[3];
+    for (int a = 0; a < 3; ++a) { lo[a] = fromOrdered(counters[cBounds + a]); hi[a] = fromOrdered(counters[cBounds + 3 + a]); }
+    return halfArea(lo, hi);
+}
+__device__ __forceinline__ bool badJoin(float u, float a, uint32_t ta, float b, uint32_t tb, float scene) {
+    return u * (ta + tb) - a * ta - b * tb > kJoinLimit * scene;
 }
 __device__ __forceinline__ uint32_t spread10(uint32_t v) {  // 10 bits -> every third of 30
     v = (v * 0x00010001u) & 0xFF0000FFu;

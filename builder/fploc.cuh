@@ -3,7 +3,7 @@
 // work on whole leaves (4 to 5 triangles on average), not on single triangles.
 //
 // The implicit LBVH's ranges grow inside each warp's 32 sorted triangles: a range and the neighbour with the nearer Morton code join if the result still fits one
-// triangle block (16 triangles, 16 vertices, 864 payload bits). A pair that does not fit ends both, and every finished range is a leaf (Node: left = its first sorted
+// triangle block (16 triangles, 16 vertices, 864 payload bits) and rays would not test much more (badJoin, common.cuh). A refused pair ends both, and every finished range is a leaf (Node: left = its first sorted
 // position, right = kInvalid; cnt = its triangles). A range keeps one of its vertices and the bits in which any other differs from it, so two ranges combine with OR
 // and XOR. The leaves are numbered in Morton order by a look-back scan over the blocks (status: bits 31-30 = 1 count, 2 = running total).
 #include "binary_tree.cuh"
@@ -17,6 +17,7 @@ rangeKernel(const uint32_t* __restrict__ codes, const uint32_t* __restrict__ ids
     __shared__ uint32_t sN[kBlock / 32 + 1];
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5, ltMask = (1u << lane) - 1, i = blockIdx.x * kBlock + threadIdx.x;
     const bool in = i < n;
+    const float scene = sceneHalfArea(counters);
     float lo[3] = {}, hi[3] = {};
     uint32_t an[3] = {}, df[3] = {}, pd = 0, prim = 0, j[3] = {kInvalid - 1, kInvalid - 2, kInvalid - 3};
     uint64_t dl = kInvalid64, dr = kInvalid64;
@@ -64,7 +65,8 @@ rangeKernel(const uint32_t* __restrict__ codes, const uint32_t* __restrict__ ids
                 for (int x = 0; x < 3; ++x) { ul[x] = fminf(lo[x], ol[x]); uh[x] = fmaxf(hi[x], oh[x]); nd[x] = df[x] | od[x] | (an[x] ^ oa[x]); }
                 const uint32_t npd = pd | opd | (prim ^ op);
                 widths(nd, npd, shift, k3, w);
-                fits = np <= 16 && (np - 1) * (k3[0] + k3[1] + k3[2]) + 2 + (T - 1) * (kTriEntryBits + w) <= 864;
+                fits = np <= 16 && (np - 1) * (k3[0] + k3[1] + k3[2]) + 2 + (T - 1) * (kTriEntryBits + w) <= 864
+                    && !badJoin(halfArea(ul, uh), halfArea(lo, hi), end - lane + 1, halfArea(ol, oh), jEnd - end, scene);
                 if (fits) { for (int x = 0; x < 3; ++x) { lo[x] = ul[x]; hi[x] = uh[x]; df[x] = nd[x]; } pd = npd; end = jEnd; dr = odr; }
             }
         }

@@ -34,7 +34,7 @@ In `qploc.cu` and `binary_tree.cuh`:
 In `fploc.cuh`:
 
 - **FPLOC**, a second builder (`run.py --fploc`). Neighbouring ranges of sorted triangles join while they still fit one triangle block, and the tree is built over
-  these leaves. On the RTX 4050 Laptop (dragon, bistro, powerplant): builds 18 to 21% faster than QPLOC, rays 1.5 to 13% slower. It needs more memory.
+  these leaves. A join that would make rays test much more (a wall and a screw in one leaf) is refused: `badJoin` in `common.cuh`. On the RTX 4050 Laptop (dragon, bistro, powerplant): builds 17 to 19% faster than QPLOC, rays 1.7 to 6.5% slower. It needs more memory.
 
 On the RTX 4050 Laptop (these 5 scenes, 3 rounds each): the leaf changes make rays 4.3% faster on average, builds 0.8% slower and trees 1.9% bigger; the memory changes
 make builds 4.4% faster. Against OptiX fast build, the lead in ray time went from 3.4% to 7.6%.
