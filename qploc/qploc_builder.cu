@@ -76,7 +76,7 @@ QplocBuilder::QplocBuilder(uint32_t maxTris, const QplocOptions& options) : opt_
     rangeCodes_ = codesB_ + 3 * n;
     rangeStatus_ = codesB_ + 5 * n;
     if (opt_.packFirst) HCK(cudaMalloc((void**)&cnt_, 2 * n * 4));  // (QPLOC: the merges carry their counts, packCount)
-    HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris) * 8ull));
+    HCK(cudaMalloc((void**)&slots_, maxSlots(maxTris, opt_.packFirst) * 8ull));
     // the collapse kernel is persistent: one wave of blocks
     HCK(cudaOccupancyMaxActiveBlocksPerMultiprocessor(&perSm, collapseFor(false, opt_.packFirst), kBlock, 0));
     int perSmIdx = 0;  // the indexed variant: the smaller residency of the two (persistent grid)
@@ -120,7 +120,7 @@ void QplocBuilder::build(const float* dVerts, uint32_t n, cudaStream_t st, const
     initKernel<<<1, 32 + shards_, 0, st>>>(counters_, n);
     if (dIdx) boundsKernel<true><<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, cen_, dIdx);
     else boundsKernel<false><<<grid(n), kBlock, 0, st>>>(dVerts, n, counters_, cen_, nullptr);
-    keyKernel<<<grid(n), kBlock, 0, st>>>(cen_, n, counters_, merge ? codesB_ : codesA_, merge ? clusters_ : ids_, parent_, slots_);
+    keyKernel<<<grid(n), kBlock, 0, st>>>(cen_, n, counters_, merge ? codesB_ : codesA_, merge ? clusters_ : ids_, parent_, slots_, maxSlots(n, fploc));
     mark(1);
     // 2. sort (stable: equal codes keep index order; leaves start as the sorted IDs)
     if (merge) cub::DeviceMergeSort::StableSortPairs(cubTemp_, tb, codesB_, clusters_, (int)n, Less(), st);

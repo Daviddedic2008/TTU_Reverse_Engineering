@@ -18,6 +18,7 @@ __global__ void __launch_bounds__(kTreeBlock, 1)  // (at 128 threads, capping re
 binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt, uint32_t* clusters, uint32_t* parent,
             uint32_t* counters, uint64_t* slots, uint32_t* info, uint32_t nTris, const float* __restrict__ v, const uint32_t* __restrict__ vix) {
     const uint32_t n = kLeaves == kStoredBoxes ? counters[cRanges] : nTris;
+    const float scene = kLeaves == kStoredBoxes ? sceneHalfArea(counters) : 0.0f;
     __shared__ uint32_t sIdx[kTreeBlock / 32][32], sCnt[kTreeBlock / 32][32];
     __shared__ float sBox[kTreeBlock / 32][6][32];
     const uint32_t lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
@@ -136,8 +137,14 @@ binaryTreeKernel(const uint32_t* __restrict__ codes, Node* nodes, uint32_t* cnt,
                         dst[0] = make_float4(nd.lo[0], nd.lo[1], nd.lo[2], nd.hi[0]);
                         dst[1] = make_float4(nd.hi[1], nd.hi[2], __uint_as_float(nd.left), __uint_as_float(nd.right));
                     }
-                    if (kLeaves == kStoredBoxes) cnt[id] = myCnt + nCnt;
-                    idx = id; myCnt += nCnt;
+                    uint32_t sum = myCnt + nCnt;
+                    if (kLeaves == kStoredBoxes) {  // FPLOC: small enough for one leaf, but a bad join: marked, and so is everything above it
+                        const uint32_t ta = myCnt & ~kSplitBit, tb = nCnt & ~kSplitBit;
+                        sum = (ta + tb) | ((myCnt | nCnt) & kSplitBit);
+                        if (sum <= kMaxLeaf && badJoin(halfArea(nd.lo, nd.hi), halfArea(lo, hi), ta, halfArea(nlo, nhi), tb, scene)) sum |= kSplitBit;
+                        cnt[id] = sum;
+                    }
+                    idx = id; myCnt = sum;
                     for (int k = 0; k < 3; ++k) { lo[k] = nd.lo[k]; hi[k] = nd.hi[k]; }
                 }
                 num = compact(lane < num && !(mutual && lane > nn));

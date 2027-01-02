@@ -98,7 +98,7 @@ input, no compaction; build times from separate runs, Dec 2026):
 | San Miguel | 9.98 M | -52% | -7.3% | -59% |
 | Power Plant | 12.76 M | -55% | -8.0% | -62% |
 
-**Memory.** QPLOC's working memory is about 35 bytes per triangle (FPLOC: 93). The output buffer comes on top:
+**Memory.** QPLOC's working memory is about 35 bytes per triangle (FPLOC: 96). The output buffer comes on top:
 `outputBytesPerTri` (the default is the worst case, 256). The trees use 20 to 27.
 
 | `outputBytesPerTri` | QPLOC in total | Use it for |
@@ -111,14 +111,16 @@ The binary tree's merges keep their triangle counts in spare bits of the child I
 
 FPLOC (`QplocOptions::fploc()`, `--fploc`): cuts the leaves from the Morton order first, then builds the tree over them
 (`kernels/fploc.cuh`). Neighbouring ranges of sorted triangles join while they still fit one triangle block; a range keeps one vertex and the
-bits in which the others differ, so checking a join is a few bit operations. The binary tree then has about 4 times fewer leaves.
-Same input, refit and output size as QPLOC, faster builds, slower rays: for trees rebuilt every frame. RTX 4050 Laptop, 3 scenes, 4 rounds:
+bits in which the others differ, so checking a join is a few bit operations. A join that would make rays test much more (a wall and a screw in
+one leaf: `badJoin`, limit `kJoinLimit` = 0.1% of the scene's area) is refused, there and in the tree: rays -6.0% on Bistro, -4.5% on San Miguel,
+about level elsewhere, builds +2 to +4%. The binary tree then has about 4 times fewer leaves.
+Same input, refit and output size as QPLOC, faster builds, slower rays: for trees rebuilt every frame. RTX 4050 Laptop, 3 rounds:
 
 | Scene | Build vs QPLOC | Rays vs QPLOC | Build vs fast build | Rays vs fast build |
 |---|---|---|---|---|
-| Dragon | -21% | +1.5% | -53% | -5.3% |
-| Bistro | -18% | +13.3% | -60% | +5.5% |
-| Power Plant | -20% | +6.1% | -65% | -2.3% |
+| Dragon | -19% | +1.7% | -51% | -5.1% |
+| Bistro | -17% | +6.5% | -58% | -1.5% |
+| Power Plant | -19% | +5.3% | -64% | -3.1% |
 
 Passes that measured no worthwhile gain were removed; they are in git history: spatial splits, pre-split, subdivision,
 reinsertion, size bits, extended Morton, SAH leaves, fill slots at `8c7d91d`; absorb, groups, k-ary merges, dynamic radius,

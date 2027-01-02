@@ -363,7 +363,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         uint32_t tk = 0;
         if (lane == 0 && tm) tk = atomicAdd(&counters[cTicket], __popc(tm));
         tk = __shfl_sync(kFull, tk, 0) + ((lane & 16) && (tm & 1));
-        if (needTicket) { ticket = tk; hasTicket = true; if (tk >= maxSlots(n)) finished = true; }  // no item reaches a slot past maxSlots
+        if (needTicket) { ticket = tk; hasTicket = true; if (tk >= maxSlots(n, kRanges)) finished = true; }  // no item reaches a slot past maxSlots
         const bool poll = want && !finished;
         unsigned long long e = kInvalid64;
         uint32_t d = 0;
@@ -398,7 +398,7 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
         // ---- the complet's children: lane s < numKids holds child s (| kLeafBit for a leaf)
         uint32_t kid = 0, numKids = 0, kc = 0;  // kc: triangles under the child
         {  // greedy: open the largest-area internal child until there are 12
-            // Children over kMaxLeaf triangles can be opened.
+            // Children over kMaxLeaf triangles can be opened (FPLOC: also the merges marked kSplitBit, but never a range).
             float ar = -1.0f;  // area if the child can be opened, else -1
             const bool useOv = ovW > 0.0f;  // uniform: the overlap term's box loads and shuffles only when on
             float bl[3] = {0, 0, 0}, bh[3] = {-1, -1, -1};  // this lane's child box (overlap term)
@@ -408,8 +408,9 @@ __global__ void __launch_bounds__(kBlock, 7) collapseKernel(const Node* __restri
                 Node nd;
                 if (!kRanges && x < n) leafBox<kIdx>(v, vix, x, nd.lo, nd.hi); else nd = nodes[x];
                 if (useOv) for (int a = 0; a < 3; ++a) { bl[a] = nd.lo[a]; bh[a] = nd.hi[a]; }
-                kc = kRanges ? cnt[x] : x < n ? 1 : countOf(nd.left, nd.right);
-                if (kc > kMaxLeaf && (!kRanges || nd.right != kInvalid)) ar = halfArea(nd.lo, nd.hi);
+                const uint32_t c = kRanges ? cnt[x] : 0;  // | kSplitBit: opened even if small
+                kc = kRanges ? c & ~kSplitBit : x < n ? 1 : countOf(nd.left, nd.right);
+                if ((kc > kMaxLeaf || (c & kSplitBit)) && (!kRanges || nd.right != kInvalid)) ar = halfArea(nd.lo, nd.hi);
                 else kid |= kLeafBit;
             };
             const uint2 lr0 = active ? childrenOf<!kRanges>(nodes, bin) : make_uint2(0, 0);
